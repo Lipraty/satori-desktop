@@ -11,7 +11,18 @@
 </div>
 
 > [!IMPORTANT]
-> 桌面客户端正在重写。本分支暂不可运行；旧实现保留在 [`review`](https://github.com/Lipraty/satori-desktop/tree/review) 分支。
+> 本分支已具备新的桌面壳，尚不是完整的聊天客户端。旧实现保留在 [`review`](https://github.com/Lipraty/satori-desktop/tree/review)。
+
+## 开发
+
+使用 Node.js 22.17 或更新版本和 Yarn 4：
+
+```sh
+yarn install
+yarn dev
+```
+
+`yarn check` 检查类型，`yarn package` 打包当前平台的应用。
 
 ## 贡献
 

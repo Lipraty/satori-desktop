@@ -1,0 +1,13 @@
+{
+  "name": "@satoriapp/ui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@satoriapp/core": "workspace:*",
+    "@satoriapp/protocol": "workspace:*",
+    "cordis": "4.0.0-rc.15",
+    "vue": "^3.5.0"
+  }
+}

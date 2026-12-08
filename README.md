@@ -11,7 +11,18 @@ English | [简体中文](./README_CN.md)
 </div>
 
 > [!IMPORTANT]
-> The desktop client is being rebuilt. This branch is not runnable yet. The previous implementation is available on the [`review`](https://github.com/Lipraty/satori-desktop/tree/review) branch.
+> This branch contains the new desktop shell, not a complete chat client. The previous implementation is available on [`review`](https://github.com/Lipraty/satori-desktop/tree/review).
+
+## Development
+
+With Node.js 22.17 or later and Yarn 4:
+
+```sh
+yarn install
+yarn dev
+```
+
+Use `yarn check` for type checking and `yarn package` to package the app for your current platform.
 
 ## Contributing
 

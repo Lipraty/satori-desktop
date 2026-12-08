@@ -1,0 +1,11 @@
+{
+  "name": "@satoriapp/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@satoriapp/protocol": "workspace:*",
+    "cordis": "4.0.0-rc.15"
+  }
+}

@@ -104,12 +104,7 @@ lib/
 
 # Yarn Integrity file
 install-state.gz
-yarn.lock
 .legacy
-
-# Loader plugins
-
-packages/loader/src/plugins.ts
 
 legacy
 
