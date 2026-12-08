@@ -1,9 +1,0 @@
-{
-  "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "lib": ["ESNext"],
-    "rootDir": "./src",
-    "outDir": "./lib"
-  },
-  "include": ["src"]
-}

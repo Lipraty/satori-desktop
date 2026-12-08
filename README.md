@@ -11,38 +11,7 @@ English | [简体中文](./README_CN.md)
 </div>
 
 > [!IMPORTANT]
-> This is project under development and not ready for production use. Welcome to contribute to this project.
-
-## Getting Started
-
-Download the latest release from the [releases page]().
-
-## Features
-
-- Flexible: Supports startup in any way, as long as it is node or browser compatible.
-- Multiplatform: Runs on Windows, macOS, and Linux
-- Universal: One app for all your chat needs
-
-  > The project is developed based on the Satori protocol. Benefit from to the excellent design and powerful platform support of the Satori protocol, Satori App Desktop can access multiple chat platforms:
-
-  - [x] DingTalk
-  - [x] Discord
-  - [x] KOOK
-  - [x] Lark
-  - [x] Line
-  - [x] Mail
-  - [x] Matrix
-  - [x] QQ Guild
-  - [x] Slack
-  - [x] Telegram
-  - [x] WhatsApp
-  - [x] WeCom (WeChat Work)
-  - [x] WeChat Official
-  - [x] Zulip
-
-## Design resources
-
-- [Theme color](./packages/webui/src/components/themes/readme.md)
+> The desktop client is being rebuilt. This branch is not runnable yet. The previous implementation is available on the [`review`](https://github.com/Lipraty/satori-desktop/tree/review) branch.
 
 ## Contributing
 
