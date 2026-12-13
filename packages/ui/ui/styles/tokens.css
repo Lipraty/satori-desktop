@@ -1,0 +1,276 @@
+:root {
+  --fontSizeBase100: 10px;
+  --lineHeightBase100: 14px;
+  --fontSizeBase200: 12px;
+  --lineHeightBase200: 16px;
+  --fontSizeBase300: 14px;
+  --lineHeightBase300: 20px;
+  --fontSizeBase400: 16px;
+  --lineHeightBase400: 22px;
+  --fontSizeBase500: 20px;
+  --lineHeightBase500: 28px;
+  --fontSizeBase600: 24px;
+  --lineHeightBase600: 32px;
+  --fontWeightRegular: 400;
+  --fontWeightMedium: 500;
+  --fontWeightSemibold: 600;
+  --fontWeightBold: 700;
+
+  color-scheme: light dark;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
+  font-weight: var(--fontWeightRegular);
+  background: light-dark(#fafafa, #1f1f1f);
+  color: light-dark(#242424, #fff);
+}
+
+body { margin: 0; }
+
+.satori-shell {
+  --brand-30: #26203f;
+  --brand-40: #322957;
+  --brand-70: #5849a1;
+  --brand-80: #6757a9;
+  --brand-120: #a093ca;
+  --brand-140: #bdb2da;
+  --brand-150: #cbc2e2;
+  --brand-160: #d9d2ea;
+
+  --colorNeutralBackground1: light-dark(#fff, #292929);
+  --colorNeutralBackground2: light-dark(#fafafa, #1f1f1f);
+  --colorNeutralBackground3: light-dark(#f5f5f5, #141414);
+  --colorNeutralBackground4: light-dark(#f0f0f0, #0a0a0a);
+  --colorNeutralBackground5: light-dark(#ebebeb, #000);
+  --colorNeutralBackground6: light-dark(#e6e6e6, #333);
+  --colorNeutralBackgroundHover: light-dark(#f0f0f0, #383838);
+  --colorNeutralBackgroundSelected: light-dark(#e6e6e6, #424242);
+  --colorNeutralForeground1: light-dark(#242424, #fff);
+  --colorNeutralForeground2: light-dark(#424242, #d6d6d6);
+  --colorNeutralForeground3: light-dark(#616161, #bdbdbd);
+  --colorNeutralForeground4: light-dark(#707070, #adadad);
+  --colorNeutralStroke1: light-dark(#d1d1d1, #666);
+  --colorNeutralStroke2: light-dark(#e0e0e0, #525252);
+  --colorNeutralStrokeAccessible: light-dark(#757575, #adadad);
+  --colorNeutralForegroundOnBrand: #fff;
+  --colorBrandBackground: var(--brand-80);
+  --colorBrandBackgroundHover: var(--brand-70);
+  --colorBrandBackground2: light-dark(var(--brand-160), var(--brand-30));
+  --colorBrandForeground1: light-dark(var(--brand-70), var(--brand-140));
+  --colorBrandStroke1: light-dark(var(--brandAccent), var(--brand-120));
+  --colorBrandStroke2: light-dark(var(--brand-150), var(--brand-40));
+  --colorStatusSuccessBackground1: light-dark(#f1faf1, #052505);
+  --colorStatusSuccessForeground1: light-dark(#0e700e, #9ad29a);
+  --colorStatusWarningBackground1: light-dark(#fff9f0, #4a1e04);
+  --colorStatusWarningForeground1: light-dark(#8a3707, #f8bf99);
+  --colorStatusDangerBackground1: light-dark(#fdf3f4, #3b0509);
+  --colorStatusDangerForeground1: light-dark(#b10e1c, #eeacb2);
+  --curveEasyEase: cubic-bezier(.33, 0, .67, 1);
+  --durationFast: 160ms;
+  --borderRadiusMedium: 4px;
+  --borderRadiusLarge: 8px;
+  --shadow1: 0 1px 2px rgb(0 0 0 / 12%);
+
+  color: var(--colorNeutralForeground1);
+}
+
+.satori-shell[data-mode="light"] { color-scheme: light; }
+.satori-shell[data-mode="dark"] { color-scheme: dark; }
+
+.satori-shell[data-brand="satori"] {
+  --brand-30: #381c24;
+  --brand-40: #4c2430;
+  --brand-70: #8b3a55;
+  --brand-80: #a14262;
+  --brand-120: #ec7399;
+  --brand-140: #f5a0b7;
+  --brand-150: #f9b5c6;
+  --brand-160: #fccad6;
+}
+
+.satori-shell[data-brand="coffee"] {
+  --brand-30: #352114;
+  --brand-40: #462a18;
+  --brand-70: #7f4925;
+  --brand-80: #92532a;
+  --brand-120: #c78f6c;
+  --brand-140: #dab197;
+  --brand-150: #e3c2ae;
+  --brand-160: #ecd3c4;
+}
+
+.satori-shell *, .satori-shell *::before, .satori-shell *::after { box-sizing: border-box; }
+.satori-shell :is(button, select, a, input, textarea):focus-visible {
+  outline: 2px solid var(--colorBrandForeground1);
+  outline-offset: 2px;
+}
+.satori-shell button:enabled { cursor: pointer; }
+:where(.satori-shell) :where(button, select, textarea, input) { font: inherit; color: inherit; }
+.fluent-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusLarge);
+  background: color-mix(in srgb, var(--colorNeutralBackground2) 85%, transparent);
+  backdrop-filter: blur(50px);
+  overflow: hidden;
+}
+
+.fluent-panel-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 62px;
+  padding-inline: 14px;
+  border-block-end: 1px solid var(--colorNeutralStroke2);
+}
+
+.fluent-panel-title {
+  margin: 0;
+  font-size: var(--fontSizeBase600);
+  font-weight: var(--fontWeightBold);
+  line-height: var(--lineHeightBase600);
+}
+
+.fluent-panel-body { min-height: 0; overflow: auto; padding: 16px; }
+
+.fluent-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--colorNeutralStroke1);
+  border-radius: var(--borderRadiusMedium);
+  background: var(--colorNeutralBackground1);
+  font-weight: var(--fontWeightSemibold);
+  white-space: nowrap;
+  transition: background-color var(--durationFast) var(--curveEasyEase);
+}
+.fluent-button:enabled:hover { background: var(--colorNeutralBackgroundHover); }
+.fluent-button:enabled:active { background: var(--colorNeutralBackgroundSelected); }
+.fluent-button.fluent-button--brand {
+  background: var(--colorBrandBackground);
+  border-color: transparent;
+  color: var(--colorNeutralForegroundOnBrand);
+}
+.fluent-button--brand:enabled:hover, .fluent-button--brand:enabled:active { background: var(--colorBrandBackgroundHover); }
+.fluent-button:disabled, .fluent-button.fluent-button--brand:disabled {
+  background: var(--colorNeutralBackground5);
+  border-color: var(--colorNeutralStroke2);
+  color: var(--colorNeutralForeground4);
+}
+
+.fluent-tabs {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-block-end: 1px solid var(--colorNeutralStroke2);
+}
+.fluent-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 40px;
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--colorNeutralForeground2);
+  font-weight: var(--fontWeightSemibold);
+}
+.fluent-tab:hover { background: var(--colorNeutralBackgroundHover); }
+.fluent-tab:focus-visible { outline-offset: -2px; }
+.fluent-tab[data-state="active"] { color: var(--colorBrandForeground1); }
+.fluent-tab[data-state="active"]::after {
+  position: absolute;
+  inset: auto 10px 0;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: currentColor;
+  content: '';
+}
+.fluent-input {
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--colorNeutralStroke1);
+  border-radius: var(--borderRadiusMedium);
+  background: var(--colorNeutralBackground1);
+}
+
+.fluent-switch {
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: 40px;
+  height: 22px;
+  padding: 0 3px;
+  border: 1px solid var(--colorNeutralStrokeAccessible);
+  border-radius: 999px;
+  background: var(--colorNeutralBackground1);
+  color: var(--colorNeutralForeground3);
+  transition: background-color var(--durationFast) var(--curveEasyEase);
+}
+.fluent-switch:enabled:hover { background: var(--colorNeutralBackgroundHover); }
+.fluent-switch[data-state="checked"] {
+  justify-content: flex-end;
+  border-color: transparent;
+  background: var(--colorBrandBackground);
+  color: var(--colorNeutralForegroundOnBrand);
+}
+.fluent-switch[data-state="checked"]:enabled:hover { background: var(--colorBrandBackgroundHover); }
+.fluent-switch:disabled { opacity: .55; }
+.fluent-switch-thumb { flex: none; width: 14px; height: 14px; border-radius: 50%; background: currentColor; }
+
+.fluent-caption {
+  font-size: var(--fontSizeBase200);
+  line-height: var(--lineHeightBase200);
+  color: var(--colorNeutralForeground3);
+}
+.fluent-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 999px;
+  background: var(--colorNeutralBackground4);
+  color: var(--colorNeutralForeground3);
+  font-size: var(--fontSizeBase100);
+  line-height: var(--lineHeightBase100);
+  font-weight: var(--fontWeightSemibold);
+  white-space: nowrap;
+}
+.fluent-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.fluent-badge[data-tone="success"] { background: var(--colorStatusSuccessBackground1); color: var(--colorStatusSuccessForeground1); }
+.fluent-badge[data-tone="warning"] { background: var(--colorStatusWarningBackground1); color: var(--colorStatusWarningForeground1); }
+.fluent-badge[data-tone="danger"] { background: var(--colorStatusDangerBackground1); color: var(--colorStatusDangerForeground1); }
+.fluent-alert {
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--colorStatusDangerForeground1) 28%, transparent);
+  border-radius: var(--borderRadiusLarge);
+  background: var(--colorStatusDangerBackground1);
+  color: var(--colorStatusDangerForeground1);
+  overflow-wrap: anywhere;
+}
+.fluent-icon { flex: none; display: block; }
+.fluent-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .satori-shell { --durationFast: 0ms; }
+}

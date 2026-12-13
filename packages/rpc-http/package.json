@@ -1,0 +1,12 @@
+{
+  "name": "@satoriapp/rpc-http",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@cordisjs/server": "^2.0.0-rc.1",
+    "@satoriapp/rpc": "workspace:*",
+    "cordis": "4.0.0-rc.15"
+  }
+}

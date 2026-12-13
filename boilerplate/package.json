@@ -1,0 +1,51 @@
+{
+  "name": "@satoriapp/boilerplate",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "files": ["index.js", "initialize.js", "migrate.js", "schema.js", "satori.yml"],
+  "packageManager": "yarn@4.4.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@cordisjs/database": "^4.2.0",
+    "@cordisjs/fs": "2.0.0-rc.2",
+    "@cordisjs/fs-node": "1.0.0-rc.0",
+    "@cordisjs/group": "2.0.0-rc.0",
+    "@cordisjs/http": "^2.0.0-rc.1",
+    "@cordisjs/server": "^2.0.0-rc.1",
+    "@satoriapp/adapter-crossgram-qqnt": "workspace:*",
+    "@satoriapp/adapter-sap": "workspace:*",
+    "@satoriapp/chat": "workspace:*",
+    "@satoriapp/config": "workspace:*",
+    "@satoriapp/desktop": "workspace:*",
+    "@satoriapp/electron": "workspace:*",
+    "@satoriapp/group-client": "workspace:*",
+    "@satoriapp/group-server": "workspace:*",
+    "@satoriapp/im": "workspace:*",
+    "@satoriapp/network": "workspace:*",
+    "@satoriapp/rpc": "workspace:*",
+    "@satoriapp/rpc-ipc": "workspace:*",
+    "@satoriapp/sap-server": "workspace:*",
+    "@satoriapp/settings": "workspace:*",
+    "@satoriapp/ui": "workspace:*",
+    "@satoriapp/web": "workspace:*",
+    "@satorijs/adapter-satori": "^2.0.0-alpha.0",
+    "@satorijs/core": "^5.0.0-alpha.0",
+    "@satorijs/plugin-server": "^3.0.0-alpha.0",
+    "cordis": "4.0.0-rc.15",
+    "schemastery": "^3.18.0",
+    "undici": "^7.0.0",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@satoriapp/rpc-http": "workspace:*",
+    "electron": "45.6.1",
+    "ws": "^8.20.0"
+  }
+}

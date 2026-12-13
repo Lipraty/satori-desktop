@@ -1,0 +1,23 @@
+{
+  "name": "@satoriapp/desktop",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schemes": "./src/schemes.ts"
+  },
+  "dependencies": {
+    "@satoriapp/electron": "workspace:*",
+    "@satoriapp/protocol": "workspace:*",
+    "@satoriapp/rpc": "workspace:*",
+    "@satoriapp/rpc-ipc": "workspace:*",
+    "@satoriapp/ui": "workspace:*",
+    "cordis": "4.0.0-rc.15"
+  },
+  "devDependencies": {
+    "@satoriapp/im": "workspace:*",
+    "electron": "45.6.1",
+    "vite": "^8.0.0"
+  }
+}

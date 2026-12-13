@@ -4,15 +4,18 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./main": "./src/main.ts",
-    "./renderer": "./src/renderer.ts",
-    "./preload": "./src/preload.ts",
-    "./contract": "./src/contract.ts"
+    ".": "./src/index.ts",
+    "./early": "./src/early.ts"
   },
   "dependencies": {
     "cordis": "4.0.0-rc.15"
   },
   "devDependencies": {
+    "@satoriapp/desktop": "workspace:*",
+    "@satoriapp/im": "workspace:*",
+    "@satoriapp/rpc": "workspace:*",
+    "@satoriapp/rpc-ipc": "workspace:*",
+    "@satoriapp/ui": "workspace:*",
     "electron": "45.6.1"
   }
 }

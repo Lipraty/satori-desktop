@@ -1,0 +1,28 @@
+{
+  "name": "@satoriapp/sap-server",
+  "displayName": "SAP Server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "cordis": {},
+  "dependencies": {
+    "@cordisjs/server": "^2.0.0-rc.1",
+    "@satoriapp/protocol": "workspace:*",
+    "cordis": "4.0.0-rc.15",
+    "schemastery": "^3.18.0"
+  },
+  "devDependencies": {
+    "@cordisjs/database": "^4.2.0",
+    "@cordisjs/fs": "2.0.0-rc.2",
+    "@cordisjs/fs-node": "1.0.0-rc.0",
+    "@cordisjs/http": "^2.0.0-rc.1",
+    "@satoriapp/adapter-sap": "workspace:*",
+    "@satoriapp/im": "workspace:*",
+    "@satorijs/core": "^5.0.0-alpha.0",
+    "@satorijs/element": "^4.0.0-alpha.0",
+    "@types/ws": "^8.18.1",
+    "undici": "^7.0.0",
+    "ws": "^8.20.0"
+  }
+}

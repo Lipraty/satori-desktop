@@ -113,4 +113,8 @@ _memory
 .claude
 
 CLAUDE.md
-.satori/
+.satori*
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+boilerplate/media/

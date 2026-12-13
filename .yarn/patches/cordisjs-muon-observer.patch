@@ -1,0 +1,366 @@
+diff --git a/lib/index.js b/lib/index.js
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -33,24 +33,55 @@
+   invalidated = false;
+   children = /* @__PURE__ */ new Map();
+   childProxies = /* @__PURE__ */ new Map();
++  parent;
++  key;
++  pending;
+   wrapChild(key, value) {
+     if (!trackable(value)) return value;
+     const cached = this.childProxies.get(key);
+     if (cached) {
+       const cachedNode = this.children.get(key);
+       if (cachedNode && cachedNode.target === value) return cached;
++      this.dropChild(key);
+     }
+     if (!nodeFactory) throw new Error("muon: node factory not registered");
+     const child = nodeFactory(value);
+-    this.children.set(key, child);
+     const proxy = child.makeProxy();
+-    this.childProxies.set(key, proxy);
++    this.attachChild(key, child, proxy);
+     return proxy;
+   }
++  attachChild(key, child, proxy) {
++    child.parent = this;
++    child.key = key;
++    this.children.set(key, child);
++    this.childProxies.set(key, proxy);
++  }
+   dropChild(key) {
++    const child = this.children.get(key);
++    if (!child) return;
++    child.parent = void 0;
++    this.pending?.delete(key);
+     this.children.delete(key);
+     this.childProxies.delete(key);
+   }
++  // Retain proxies across flushes, but visit only paths written in this batch.
++  changed() {
++    const { parent, key } = this;
++    if (!parent || key === void 0 || parent.pending?.has(key)) return;
++    parent.pending ??= /* @__PURE__ */ new Set();
++    parent.pending.add(key);
++    parent.changed();
++  }
++  flushChildren(items, changes, appendIndex) {
++    if (!this.pending?.size) return;
++    for (const key of this.pending) {
++      const sub = this.children.get(key).flush();
++      if (!sub || this.invalidated || changes.has(key)) continue;
++      if (typeof key === "number" && appendIndex !== void 0 && key >= appendIndex) continue;
++      items.push({ path: [key, ...sub.path], kind: sub.kind });
++    }
++    this.pending.clear();
++  }
+ };
+ function collapseBatch(items, target) {
+   if (Array.isArray(target)) {
+@@ -106,22 +137,32 @@
+   changes = /* @__PURE__ */ new Map();
+   invalidate() {
+     this.invalidated = true;
+-    this.children.clear();
+-    this.childProxies.clear();
+     this.changes.clear();
+     this.truncateCount = 0;
++    this.changed();
+   }
++  // Reordering can move an element whose proxy is still held by the caller.
++  reindex() {
++    if (!this.children.size) return;
++    const cached = /* @__PURE__ */ new Map();
++    for (const [key, child] of this.children) {
++      child.flush();
++      cached.set(child.target, [child, this.childProxies.get(key)]);
++      this.dropChild(key);
++    }
++    for (let i = 0; i < this.target.length; i++) {
++      const entry = cached.get(this.target[i]);
++      if (entry) this.attachChild(i, ...entry);
++    }
++  }
+   recordIndexSet(idx, value, prevLen) {
++    this.changed();
+     if (idx > prevLen) {
+       this.invalidate();
+       return;
+     }
+-    if (idx >= this.appendIndex) {
+-      this.dropChild(idx);
+-      return;
+-    }
+-    this.dropChild(idx);
+-    this.changes.set(idx, value);
++    if (this.children.get(idx)?.target !== value) this.dropChild(idx);
++    if (idx < this.appendIndex) this.changes.set(idx, value);
+   }
+   recordLengthSet(newLength) {
+     const cur = this.target.length;
+@@ -130,41 +171,28 @@
+       this.invalidate();
+       return;
+     }
+-    if (newLength >= this.appendIndex) {
+-      for (const k of [...this.children.keys()]) {
+-        if (typeof k === "number" && k >= newLength) this.dropChild(k);
+-      }
+-      for (const k of [...this.changes.keys()]) {
+-        if (k >= newLength) this.changes.delete(k);
+-      }
+-      return;
++    for (const key of this.children.keys()) {
++      if (typeof key === "number" && key >= newLength) this.dropChild(key);
+     }
+-    if (this.target.length > this.appendIndex) {
+-      this.invalidate();
+-      return;
++    for (const key of this.changes.keys()) {
++      if (key >= newLength) this.changes.delete(key);
+     }
+-    if (this.changes.size || this.children.size) {
+-      this.invalidate();
+-      return;
+-    }
+-    this.truncateCount += this.appendIndex - newLength;
+-    this.appendIndex = newLength;
+-    this.baselineLength = newLength;
++    this.recordShrink(newLength);
+   }
+   recordPop() {
+-    if (this.target.length >= this.appendIndex) return;
+-    if (this.changes.size || this.children.size) {
+-      this.invalidate();
+-      return;
++    const index = this.target.length;
++    this.dropChild(index);
++    this.changes.delete(index);
++    this.recordShrink(index);
++  }
++  recordShrink(length) {
++    if (length < this.appendIndex) {
++      this.truncateCount += this.appendIndex - length;
++      this.appendIndex = length;
+     }
+-    this.truncateCount += 1;
+-    this.appendIndex = this.target.length;
+-    this.baselineLength = this.target.length;
++    this.changed();
+   }
+   flush() {
+-    if (this.invalidated) {
+-      return { path: [], kind: { type: "replace", value: this.target } };
+-    }
+     const items = [];
+     if (this.truncateCount > 0) {
+       items.push({ path: [], kind: { type: "truncate", count: this.truncateCount } });
+@@ -172,17 +200,19 @@
+     for (const [idx, value] of this.changes) {
+       items.push({ path: [idx], kind: { type: "replace", value } });
+     }
+-    for (const [key, child] of this.children) {
+-      if (typeof key === "number" && this.changes.has(key)) continue;
+-      const sub = child.flush();
+-      if (sub) {
+-        items.push({ path: [key, ...sub.path], kind: sub.kind });
+-      }
++    this.flushChildren(items, this.changes, this.appendIndex);
++    this.changes.clear();
++    this.truncateCount = 0;
++    const start = this.appendIndex;
++    this.baselineLength = this.appendIndex = this.target.length;
++    if (this.invalidated) {
++      this.invalidated = false;
++      return { path: [], kind: { type: "replace", value: this.target } };
+     }
+-    if (this.target.length > this.appendIndex) {
++    if (this.target.length > start) {
+       items.push({
+         path: [],
+-        kind: { type: "append", value: this.target.slice(this.appendIndex) }
++        kind: { type: "append", value: this.target.slice(start) }
+       });
+     }
+     if (!items.length) return null;
+@@ -192,16 +222,25 @@
+   makeProxy() {
+     const target = this.target;
+     return new Proxy(target, {
+-      get: /* @__PURE__ */ __name((_t, key) => {
++      get: /* @__PURE__ */ __name((_t, key, receiver) => {
+         if (typeof key === "string" && ARRAY_INVALIDATING_METHODS.has(key)) {
+           const method = target[key];
+           return (...args) => {
+             this.invalidate();
+-            return method.apply(target, args);
++            try {
++              const result = method.apply(target, args);
++              return result === target ? receiver : result;
++            } finally {
++              this.reindex();
++            }
+           };
+         }
+         if (key === "push") {
+-          return (...items) => target.push(...items);
++          return (...items) => {
++            const length = target.push(...items);
++            this.changed();
++            return length;
++          };
+         }
+         if (key === "pop") {
+           return () => {
+@@ -215,7 +254,7 @@
+         if (isIndexKey(key)) {
+           const idx = Number(key);
+           const value = target[idx];
+-          if (trackable(value) && !this.changes.has(idx) && idx < this.appendIndex) {
++          if (trackable(value)) {
+             return this.wrapChild(idx, value);
+           }
+           return value;
+@@ -247,6 +286,7 @@
+       }, "set"),
+       deleteProperty: /* @__PURE__ */ __name((_t, key) => {
+         if (typeof key === "string" && isIndexKey(key)) {
++          this.dropChild(Number(key));
+           this.invalidate();
+         }
+         return Reflect.deleteProperty(target, key);
+@@ -280,8 +320,9 @@
+     if (!this.originals.has(key)) {
+       this.originals.set(key, oldValue);
+     }
+-    this.dropChild(key);
++    if (oldValue !== newValue) this.dropChild(key);
+     this.changes.set(key, { kind: "set", value: newValue });
++    this.changed();
+   }
+   recordDelete(key, oldValue) {
+     if (!this.originals.has(key)) {
+@@ -289,17 +330,13 @@
+     }
+     this.dropChild(key);
+     this.changes.set(key, { kind: "delete" });
++    this.changed();
+   }
+   invalidate() {
+     this.invalidated = true;
+-    this.children.clear();
+-    this.childProxies.clear();
+-    this.changes.clear();
++    this.changed();
+   }
+   flush() {
+-    if (this.invalidated) {
+-      return { path: [], kind: { type: "replace", value: this.target } };
+-    }
+     const items = [];
+     for (const [key, change] of this.changes) {
+       if (change.kind === "delete") {
+@@ -317,12 +354,12 @@
+         }
+       }
+     }
+-    for (const [key, child] of this.children) {
+-      if (this.changes.has(key)) continue;
+-      const sub = child.flush();
+-      if (sub) {
+-        items.push({ path: [key, ...sub.path], kind: sub.kind });
+-      }
++    this.flushChildren(items, this.changes);
++    this.changes.clear();
++    this.originals.clear();
++    if (this.invalidated) {
++      this.invalidated = false;
++      return { path: [], kind: { type: "replace", value: this.target } };
+     }
+     if (!items.length) return null;
+     if (items.length === 1) return items[0];
+@@ -334,7 +371,7 @@
+       get: /* @__PURE__ */ __name((_t, key) => {
+         if (typeof key === "symbol") return target[key];
+         const value = target[key];
+-        if (trackable(value) && !this.changes.has(key)) {
++        if (trackable(value)) {
+           return this.wrapChild(key, value);
+         }
+         return value;
+@@ -767,6 +804,11 @@
+ }
+ __name(createNode, "createNode");
+ registerNodeFactory(createNode);
++function createObserver(data) {
++  const root = createNode(data);
++  return { value: root.makeProxy(), flush: /* @__PURE__ */ __name(() => root.flush(), "flush") };
++}
++__name(createObserver, "createObserver");
+ function observe(data, fn) {
+   const root = createNode(data);
+   fn(root.makeProxy());
+@@ -782,6 +824,7 @@
+   ObjectNode,
+   apply,
+   collapseBatch,
++  createObserver,
+   isIndexKey,
+   isPlainObject,
+   observe,
+diff --git a/lib/index.d.ts b/lib/index.d.ts
+--- a/lib/index.d.ts
++++ b/lib/index.d.ts
+@@ -1,4 +1,15 @@
+ import { Mutation } from './common';
++export interface Observer<T extends object> {
++    readonly value: T;
++    flush(): Mutation | null;
++}
++/**
++ * Observe a plain data tree across multiple writes. Mutate through `value`, not
++ * the original object. Each flush advances the baseline, including nested data.
++ * Like observe(), mutations may reference live values: serialize immediately or
++ * load them into a BatchTree before the next write.
++ */
++export declare function createObserver<T extends object>(data: T): Observer<T>;
+ export declare function observe<T extends object>(data: T, fn: (data: T) => void): Mutation | null;
+ export * from './apply';
+ export * from './array';
+diff --git a/lib/array.d.ts b/lib/array.d.ts
+--- a/lib/array.d.ts
++++ b/lib/array.d.ts
+@@ -8,9 +8,11 @@
+     changes: Map<number, any>;
+     constructor(target: any[]);
+     invalidate(): void;
++    private reindex;
+     recordIndexSet(idx: number, value: any, prevLen: number): void;
+     recordLengthSet(newLength: number): void;
+     recordPop(): void;
++    private recordShrink;
+     flush(): Mutation | null;
+     makeProxy(): any[];
+ }
+diff --git a/lib/base.d.ts b/lib/base.d.ts
+--- a/lib/base.d.ts
++++ b/lib/base.d.ts
+@@ -4,10 +4,16 @@
+     invalidated: boolean;
+     children: Map<PathSegment, BaseNode>;
+     childProxies: Map<PathSegment, object>;
++    private parent?;
++    private key?;
++    private pending?;
+     abstract target: object;
+     abstract flush(): Mutation | null;
+     abstract makeProxy(): any;
+     wrapChild(key: PathSegment, value: any): any;
++    protected attachChild(key: PathSegment, child: BaseNode, proxy: object): void;
+     dropChild(key: PathSegment): void;
++    protected changed(): void;
++    protected flushChildren(items: Mutation[], changes: ReadonlyMap<PathSegment, unknown>, appendIndex?: number): void;
+ }
+ export declare function collapseBatch(items: Mutation[], target: object): Mutation;

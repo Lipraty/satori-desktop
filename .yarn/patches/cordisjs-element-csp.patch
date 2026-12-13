@@ -1,0 +1,39 @@
+diff --git a/lib/index.js b/lib/index.js
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -63,13 +63,17 @@ function Element(type, ...args) {
+   return Object.assign(el, { type, attrs, children });
+ }
+ __name(Element, "Element");
+-var evaluate = new Function("expr", "context", `
+-  try {
+-    with (context) {
+-      return eval(expr)
+-    }
+-  } catch {}
+-`);
++var evaluator;
++function evaluate(expr, context) {
++  evaluator ??= new Function("expr", "context", `
++    try {
++      with (context) {
++        return eval(expr)
++      }
++    } catch {}
++  `);
++  return evaluator(expr, context);
++}
+ function isElement(source) {
+   return source && typeof source === "object" && source[kElement];
+ }
+@@ -221,8 +225,8 @@ function parse(source, context) {
+   parseContent(source, trimStart, true);
+   function parseContent(source2, trimStart2, trimEnd) {
+     source2 = unescape(source2);
+-    if (trimStart2) source2 = source2.replace(/^\s*\n\s*/, "");
+-    if (trimEnd) source2 = source2.replace(/\s*\n\s*$/, "");
++    if (context && trimStart2) source2 = source2.replace(/^\s*\n\s*/, "");
++    if (context && trimEnd) source2 = source2.replace(/\s*\n\s*$/, "");
+     pushText(source2);
+   }
+   __name(parseContent, "parseContent");

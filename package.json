@@ -6,16 +6,43 @@
   "license": "AGPL-3.0-only",
   "packageManager": "yarn@4.4.0",
   "engines": {
-    "node": ">=22.17.0"
+    "node": ">=24"
   },
   "workspaces": [
-    "app/*",
-    "packages/*"
+    "boilerplate",
+    "launcher",
+    "packages/*",
+    "fixtures/*"
   ],
+  "resolutions": {
+    "@cordisjs/element": "patch:@cordisjs/element@npm%3A0.3.0#~/.yarn/patches/cordisjs-element-csp.patch",
+    "@cordisjs/muon": "patch:@cordisjs/muon@npm%3A0.2.2#~/.yarn/patches/cordisjs-muon-observer.patch",
+    "@satorijs/protocol@npm:^2.0.0-alpha.0": "portal:../satori/packages/protocol",
+    "@satorijs/element@npm:^4.0.0-alpha.0": "portal:../satori/packages/element",
+    "@satorijs/core@npm:^5.0.0-alpha.0": "portal:../satori/packages/core",
+    "@satorijs/adapter-satori": "portal:../satori/adapters/satori",
+    "@satorijs/plugin-server@npm:^3.0.0-alpha.0": "portal:../satori/packages/server",
+    "@cordisjs/database": "portal:../database/packages/core",
+    "@cordisjs/sql-utils": "portal:../database/packages/sql-utils",
+    "@cordisjs/database-sqlite": "portal:../database/packages/sqlite"
+  },
   "scripts": {
-    "dev": "yarn workspace @satoriapp/desktop dev",
-    "check": "yarn workspace @satoriapp/desktop check",
-    "package": "yarn workspace @satoriapp/desktop package",
-    "make": "yarn workspace @satoriapp/desktop make"
+    "dev": "yarn build:web && yarn workspace @satoriapp/launcher dev",
+    "dev:server": "yarn build:web && node boilerplate/index.js --dev",
+    "build:web": "node packages/ui/build/index.ts && node packages/desktop/build/index.ts",
+    "build:bundle": "yarn build:web && node launcher/build/bundle.mjs --project boilerplate --output launcher/out/bundle",
+    "check": "vue-tsc --noEmit",
+    "test": "yarn build:web && node --test 'packages/*/test/*.test.mjs' 'packages/*/test/*.test.ts' 'boilerplate/test/*.test.mjs' 'launcher/test/*.test.mjs'",
+    "test:e2e": "yarn build:web && node --test boilerplate/test/web-ui.e2e.mjs",
+    "package": "yarn build:web && yarn workspace @satoriapp/launcher package",
+    "make": "yarn build:web && yarn workspace @satoriapp/launcher make",
+    "dev:sp": "yarn workspace @satoriapp/fixture-koishi-sp start",
+    "test:sp": "yarn workspace @satoriapp/fixture-koishi-sp test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.0",
+    "vue-tsc": "^3.2.0"
   }
 }

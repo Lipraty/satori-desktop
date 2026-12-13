@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node", "vite/client"]
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "packages/*/shared/**/*.ts",
+    "packages/*/ui/**/*.ts",
+    "packages/*/ui/**/*.vue",
+    "packages/*/build/**/*.ts",
+    "launcher/src/**/*.mjs",
+    "launcher/build/**/*.mjs",
+    "boilerplate/*.js",
+    "launcher/*.mts"
+  ]
+}

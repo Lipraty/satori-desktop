@@ -1,0 +1,35 @@
+{
+  "name": "@satoriapp/config",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./editor": "./ui/index.ts",
+    "./editor.css": "./ui/editor.css"
+  },
+  "dependencies": {
+    "@cordisjs/fs": "2.0.0-rc.2",
+    "@cordisjs/fs-memory": "1.0.0-rc.0",
+    "@cordisjs/group": "2.0.0-rc.0",
+    "@cordisjs/include": "2.0.0-rc.2",
+    "@cordisjs/spec": "1.0.0-rc.0",
+    "cordis": "4.0.0-rc.15",
+    "import-meta-resolve": "^4.2.0",
+    "schemastery": "^3.18.0"
+  },
+  "peerDependencies": {
+    "@satoriapp/rpc": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@satoriapp/rpc": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@cordisjs/fs-node": "1.0.0-rc.0",
+    "@satoriapp/rpc": "workspace:*",
+    "reka-ui": "^2.9.2",
+    "vue": "^3.5.0"
+  }
+}

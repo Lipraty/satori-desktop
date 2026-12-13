@@ -3,5 +3,11 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": "./src/index.ts"
+  "exports": {
+    ".": "./src/index.ts",
+    "./media-node": "./src/media-node.ts"
+  },
+  "dependencies": {
+    "@satorijs/protocol": "^2.0.0-alpha.0"
+  }
 }

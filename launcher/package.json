@@ -1,0 +1,31 @@
+{
+  "name": "@satoriapp/launcher",
+  "productName": "Satori Desktop",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Satori Desktop project launcher",
+  "author": "Satori Desktop contributors",
+  "license": "AGPL-3.0-only",
+  "main": ".vite/build/main.mjs",
+  "scripts": {
+    "dev": "electron-forge start",
+    "package": "electron-forge package",
+    "make": "electron-forge make",
+    "test:packaged": "node test/packaged.mjs"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "8.0.1",
+    "@electron-forge/maker-zip": "8.0.1",
+    "@electron-forge/plugin-base": "8.0.1",
+    "@electron-forge/plugin-vite": "8.0.1",
+    "@electron-forge/shared-types": "8.0.1",
+    "@satoriapp/desktop": "workspace:*",
+    "@satoriapp/electron": "workspace:*",
+    "@types/node": "^24.0.0",
+    "electron": "45.6.1",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.0",
+    "yaml": "^2.9.0"
+  }
+}
