@@ -1,8 +1,9 @@
+import { setTimeout as sleep } from 'node:timers/promises'
 import type {} from '@cordisjs/http'
 import { decodeEvent, decodeLogins, type ImEvents } from '@satoriapp/protocol'
-import { defineComponent, type Context } from 'cordis'
+import { defineComponent, type Context, type Fiber } from 'cordis'
 import Schema from 'schemastery'
-import { SapIM } from './service.ts'
+import { createMediaResolver, SapIM } from './service.ts'
 
 export const Config = Schema.object({
   baseUrl: Schema.transform(Schema.string().required(), (value, options) => {
@@ -34,143 +35,87 @@ function apiUrl(baseUrl: string) {
   return new URL('v1/', endpoint)
 }
 
-class Connection {
-  private readonly ctx: Context
-  private readonly config: Config
-  private readonly api: URL
-  private readonly events: URL
-  private delay: number
-  private stopped = false
-  private socket?: WebSocket
-  private retry?: ReturnType<typeof setTimeout>
-  private handshake?: ReturnType<typeof setTimeout>
-  private heartbeat?: ReturnType<typeof setInterval>
-  private awaitingPong = false
-  private sequence?: number
-  private service?: SapIM
-  private releaseService?: () => Promise<void>
-  private retired: Promise<void> = Promise.resolve()
-  private pending?: { type: keyof ImEvents, event: ImEvents[keyof ImEvents] }[]
-  private pendingBytes = 0
+function connect(ctx: Context, config: Config) {
+  const lifetime = new AbortController()
+  const api = apiUrl(config.baseUrl)
+  const events = new URL('events', api)
+  events.protocol = api.protocol === 'https:' ? 'wss:' : 'ws:'
+  let delay = config.retryInterval
+  let retired: Promise<void> = Promise.resolve()
 
-  constructor(ctx: Context, config: Config) {
-    this.ctx = ctx
-    this.config = config
-    this.api = apiUrl(config.baseUrl)
-    this.events = new URL('events', this.api)
-    this.events.protocol = this.api.protocol === 'https:' ? 'wss:' : 'ws:'
-    this.delay = config.retryInterval
-  }
+  async function session(socket: WebSocket) {
+    const controller = new AbortController()
+    const signal = AbortSignal.any([lifetime.signal, controller.signal])
+    const disconnected = Promise.withResolvers<boolean>()
+    const close = () => controller.abort()
+    let service: SapIM | undefined
+    let provider: Fiber<void> | undefined
+    let sequence: number | undefined
+    let pending: { type: keyof ImEvents, event: ImEvents[keyof ImEvents] }[] | undefined
+    let pendingBytes = 0
+    let heartbeat: NodeJS.Timeout | undefined
+    let awaitingPong = false
+    const handshake = setTimeout(close, handshakeTimeout)
+    handshake.unref()
 
-  start() {
-    this.connect()
-  }
+    function withdraw() {
+      service?.dispose()
+      const fiber = provider
+      provider = undefined
+      if (fiber) retired = fiber.dispose().catch(error => ctx.logger.error(error))
+    }
 
-  stop() {
-    this.stopTransport()
-    this.withdraw()
-  }
-
-  private stopTransport() {
-    this.stopped = true
-    clearTimeout(this.retry)
-    this.retry = undefined
-    const socket = this.socket
-    this.socket = undefined
-    this.clearConnectionTimers()
-    if (socket) {
+    function cleanup() {
+      clearTimeout(handshake)
+      clearInterval(heartbeat)
+      withdraw()
       try { socket.close(1000) } catch { /* A failed connection may already be closing. */ }
+      disconnected.resolve(false)
     }
-  }
 
-  private clearConnectionTimers() {
-    clearTimeout(this.handshake)
-    clearInterval(this.heartbeat)
-    this.handshake = undefined
-    this.heartbeat = undefined
-    this.awaitingPong = false
-    this.sequence = undefined
-  }
-
-  private withdraw() {
-    this.service?.dispose()
-    this.service = undefined
-    this.pending = undefined
-    this.pendingBytes = 0
-    const release = this.releaseService
-    this.releaseService = undefined
-    if (release) {
-      const retired = release().catch(error => this.ctx.logger.error(error))
-      this.retired = Promise.all([this.retired, retired]).then(() => {})
+    if (signal.aborted) {
+      cleanup()
+      return false
     }
-  }
+    signal.addEventListener('abort', cleanup, { once: true })
 
-  private async publish(socket: WebSocket, service: SapIM) {
-    try {
-      // A previous provider may still be waiting for dependent fibers to unload.
-      await this.retired
-      if (this.socket !== socket || this.stopped || !this.ctx.fiber.isRunning) return
-      const fiber = this.ctx.use(scope => {
-        scope.provide('im', service)
-      })
-      this.releaseService = () => fiber.dispose()
-      await fiber
-      if (this.socket !== socket || this.stopped || !this.ctx.fiber.isRunning || !fiber.isReady) return
-      // Let newly injected consumers register listeners before delivering buffered events.
-      await Promise.resolve()
-      if (this.socket !== socket || this.stopped || !this.ctx.fiber.isRunning) return
-      const pending = this.pending
-      this.pending = undefined
-      this.pendingBytes = 0
-      for (const item of pending ?? []) service.dispatch(item.type, item.event)
-    } catch {
-      this.disconnected(socket)
+    async function publish(service: SapIM) {
+      try {
+        // The replacement must not overlap consumers of a retiring provider.
+        await retired
+        if (signal.aborted || !ctx.fiber.isRunning) return
+        const fiber = provider = ctx.use(scope => {
+          scope.on('im/internal', createMediaResolver(ctx, api, config.token, signal), { prepend: true })
+          scope.provide('im', service)
+        })
+        if (signal.aborted || !ctx.fiber.isRunning) {
+          withdraw()
+          return
+        }
+        await fiber
+        if (signal.aborted || !ctx.fiber.isRunning) return
+        if (!fiber.isReady) return close()
+        // Let newly injected consumers register listeners before delivering buffered events.
+        await Promise.resolve()
+        if (signal.aborted || !ctx.fiber.isRunning) return
+        const buffered = pending
+        pending = undefined
+        for (const item of buffered ?? []) service.dispatch(item.type, item.event)
+      } catch {
+        close()
+      }
     }
-  }
-
-  private disconnected(socket: WebSocket, permanent = false) {
-    if (this.socket !== socket) return
-    this.socket = undefined
-    this.clearConnectionTimers()
-    this.withdraw()
-    try { socket.close(1000) } catch { /* A failed connection may already be closing. */ }
-    if (permanent) this.stopped = true
-    else this.reconnect()
-  }
-
-  private reconnect() {
-    if (this.stopped || !this.ctx.fiber.isRunning) return
-    const delay = this.delay
-    this.delay = Math.min(maxBackoff, this.delay * 2)
-    this.retry = setTimeout(() => {
-      this.retry = undefined
-      this.connect()
-    }, delay)
-    this.retry.unref()
-  }
-
-  private connect() {
-    if (this.stopped || !this.ctx.fiber.isRunning) return
-    let socket: WebSocket
-    try {
-      socket = this.ctx.std.http.ws(this.events)
-    } catch {
-      return this.reconnect()
-    }
-    this.socket = socket
-    this.handshake = setTimeout(() => this.disconnected(socket), handshakeTimeout)
-    this.handshake.unref()
 
     socket.addEventListener('open', () => {
-      if (this.socket !== socket || this.stopped) return
+      if (signal.aborted || !ctx.fiber.isRunning) return
       try {
-        socket.send(JSON.stringify({ op: 3, body: { token: this.config.token } }))
+        socket.send(JSON.stringify({ op: 3, body: { token: config.token } }))
       } catch {
-        this.disconnected(socket)
+        close()
       }
-    })
+    }, { signal })
     socket.addEventListener('message', ({ data }) => {
-      if (this.socket !== socket || this.stopped || !this.ctx.fiber.isRunning) return
+      if (signal.aborted || !ctx.fiber.isRunning) return
       try {
         if (typeof data !== 'string') throw new TypeError('Invalid SAP frame.')
         const bytes = Buffer.byteLength(data)
@@ -179,57 +124,81 @@ class Connection {
         if (!frame || typeof frame !== 'object' || !('op' in frame)) throw new TypeError('Invalid SAP frame.')
         const body = 'body' in frame ? frame.body : undefined
         if (frame.op === 4) {
-          if (this.service || !body || typeof body !== 'object' || !('sn' in body)
+          if (service || !body || typeof body !== 'object' || !('sn' in body)
             || typeof body.sn !== 'number' || !Number.isSafeInteger(body.sn) || body.sn < 0 || !('logins' in body)) {
             throw new TypeError('Invalid SAP ready frame.')
           }
           const logins = decodeLogins(body.logins)
-          const service = this.service = new SapIM(this.ctx, this.api, this.config.token, logins)
-          this.sequence = body.sn
-          this.pending = []
-          this.pendingBytes = 0
-          void this.publish(socket, service)
-          clearTimeout(this.handshake)
-          this.handshake = undefined
-          this.delay = this.config.retryInterval
-          this.heartbeat = setInterval(() => {
-            if (this.socket !== socket || this.stopped) return
-            if (this.awaitingPong) return this.disconnected(socket)
-            this.awaitingPong = true
-            try { socket.send(JSON.stringify({ op: 1, body: {} })) } catch { this.disconnected(socket) }
+          service = new SapIM(ctx, api, config.token, logins)
+          sequence = body.sn
+          pending = []
+          void publish(service)
+          clearTimeout(handshake)
+          delay = config.retryInterval
+          heartbeat = setInterval(() => {
+            if (signal.aborted || !ctx.fiber.isRunning) return
+            if (awaitingPong) return close()
+            awaitingPong = true
+            try { socket.send(JSON.stringify({ op: 1, body: {} })) } catch { close() }
           }, heartbeatInterval)
-          this.heartbeat.unref()
+          heartbeat.unref()
         } else if (frame.op === 0) {
-          if (!this.service || this.sequence === undefined) throw new TypeError('SAP event before ready.')
+          if (!service || sequence === undefined) throw new TypeError('SAP event before ready.')
           const decoded = decodeEvent(body)
-          if (decoded.sn <= this.sequence) return
-          if (decoded.sn !== this.sequence + 1) throw new TypeError('SAP event sequence gap.')
-          this.sequence = decoded.sn
-          if (this.pending) {
-            this.pendingBytes += bytes
-            if (this.pending.length >= maxPendingEvents || this.pendingBytes > maxPendingBytes)
+          if (decoded.sn <= sequence) return
+          if (decoded.sn !== sequence + 1) throw new TypeError('SAP event sequence gap.')
+          sequence = decoded.sn
+          if (pending) {
+            pendingBytes += bytes
+            if (pending.length >= maxPendingEvents || pendingBytes > maxPendingBytes)
               throw new TypeError('SAP event buffer exceeded.')
-            this.service.receive(decoded.type, decoded.event, false)
-            this.pending.push({ type: decoded.type, event: decoded.event })
+            service.receive(decoded.type, decoded.event, false)
+            pending.push(decoded)
           } else {
-            this.service.receive(decoded.type, decoded.event)
+            service.receive(decoded.type, decoded.event)
           }
         } else if (frame.op === 2) {
-          if (!this.service) throw new TypeError('SAP heartbeat before ready.')
-          this.awaitingPong = false
+          if (!service) throw new TypeError('SAP heartbeat before ready.')
+          awaitingPong = false
         } else if (frame.op === 1) {
-          if (!this.service) throw new TypeError('SAP heartbeat before ready.')
+          if (!service) throw new TypeError('SAP heartbeat before ready.')
           socket.send(JSON.stringify({ op: 2, body: {} }))
         } else {
           throw new TypeError('Unknown SAP frame.')
         }
       } catch {
-        this.disconnected(socket)
+        close()
       }
-    })
-    socket.addEventListener('error', () => this.disconnected(socket))
-    socket.addEventListener('close', event => this.disconnected(socket, event.code === 1008))
+    }, { signal })
+    socket.addEventListener('error', close, { signal })
+    socket.addEventListener('close', event => {
+      if (signal.aborted) return
+      // Preserve an authentication failure before aborting the session.
+      disconnected.resolve(event.code === 1008)
+      close()
+    }, { signal })
+
+    return disconnected.promise
   }
+
+  async function run() {
+    while (!lifetime.signal.aborted && ctx.fiber.isRunning) {
+      let socket: WebSocket | undefined
+      try { socket = ctx.std.http.ws(events) } catch { /* Retry a failed connection. */ }
+      if (socket && await session(socket)) return
+      if (lifetime.signal.aborted || !ctx.fiber.isRunning) return
+      const wait = delay
+      delay = Math.min(maxBackoff, delay * 2)
+      try {
+        await sleep(wait, undefined, { signal: lifetime.signal, ref: false })
+      } catch (error) {
+        if (!lifetime.signal.aborted) throw error
+      }
+    }
+  }
+
+  void run().catch(error => ctx.logger.error(error))
+  return () => lifetime.abort()
 }
 
 export default defineComponent({
@@ -237,10 +206,6 @@ export default defineComponent({
   inject: ['std:http'],
   Config,
   apply(ctx, config) {
-    const connection = new Connection(ctx, config)
-    ctx.effect(() => {
-      connection.start()
-      return () => connection.stop()
-    })
+    return connect(ctx, config)
   },
 })

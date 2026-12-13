@@ -6,7 +6,6 @@ export const shared: Readonly<Record<string, string>> = {
   'vue-router': 'vue-router',
   cordis: 'cordis',
   '@satoriapp/ui': 'ui',
-  '@satoriapp/config/editor': 'config-editor',
   '@satoriapp/rpc': 'rpc',
 }
 

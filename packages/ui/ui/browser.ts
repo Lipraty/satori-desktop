@@ -3,14 +3,14 @@ import { createHttpTransport } from '@satoriapp/rpc-http'
 import { Context, defineComponent } from 'cordis'
 import { createApp, ref, shallowReactive } from 'vue'
 import { createMemoryHistory, createRouter, createWebHistory } from 'vue-router'
-import Bootstrap from './Bootstrap.vue'
+import App from './App.vue'
 import UiPluginLoader from './connection/loader.ts'
 import { createContributionRegistry } from './composables/contributions.ts'
 import { SadSlot } from './index.ts'
 
 const Browser = defineComponent({
   name: 'sad:webui',
-  apply(ctx) {
+  *apply(ctx) {
     const desktop = window.sadDesktop
     const transport = desktop ?? createHttpTransport(ctx)
     const router = createRouter({ history: desktop ? createMemoryHistory() : createWebHistory(), routes: [] })
@@ -19,24 +19,20 @@ const Browser = defineComponent({
     const status = shallowReactive<{ pending: boolean; error?: string }>({ pending: true })
 
     ctx.provide('mediaBase', desktop ? 'sad-media://local/internal/' : '/media/internal/')
-    if (desktop) ctx.provide('native', {
-      pickFile: () => desktop.pickFile(),
-      openExternal: url => desktop.openExternal(url),
-    })
     const onDisconnect = transport.onDisconnect?.bind(transport)
     const onReconnect = transport.onReconnect?.bind(transport)
-    if (onDisconnect) ctx.effect(() => onDisconnect(() => {
+    if (onDisconnect) yield onDisconnect(() => {
       connected.value = false
       status.pending = false
-      status.error = onReconnect ? 'Connection lost. Waiting to reconnect…' : 'Connection closed.'
-    }))
-    if (onReconnect) ctx.effect(() => onReconnect(() => {
+      status.error = onReconnect ? 'Connection lost. Waiting to reconnect…' : 'Connection closed. Reload the page to reconnect.'
+    })
+    if (onReconnect) yield onReconnect(() => {
       connected.value = true
       status.error = undefined
       status.pending = true
-    }))
-    ctx.use(Rpc, transport)
-    ctx.use(UiPluginLoader, {
+    })
+    yield ctx.use(Rpc, transport).dispose
+    yield ctx.use(UiPluginLoader, {
       onDisconnect,
       onReconnect,
       onReady() {
@@ -45,14 +41,12 @@ const Browser = defineComponent({
       },
       onError(error) {
         status.pending = false
-        status.error = error instanceof Error ? error.message : String(error)
+        status.error = `${error instanceof Error ? error.message : String(error)} Reload the page to reconnect.`
       },
-    })
-    ctx.effect(() => {
-      const app = createApp(Bootstrap, { ctx, ...contributions, connected, status })
-      app.use(router).component('SadSlot', SadSlot).mount('#app')
-      return () => app.unmount()
-    })
+    }).dispose
+    const app = createApp(App, { ctx, ...contributions, connected, status })
+    app.use(router).component('SadSlot', SadSlot).mount('#app')
+    yield () => app.unmount()
   },
 })
 

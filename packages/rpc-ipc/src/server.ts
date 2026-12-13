@@ -1,4 +1,4 @@
-import { evaluate, type RpcFrame, type RpcInvoker } from '@satoriapp/rpc'
+import { copyOutput, evaluate, type RpcFrame, type RpcInvoker, type RpcPeer } from '@satoriapp/rpc'
 import { Service, type Context } from 'cordis'
 import { isMessage, listen, type RpcPort } from './port.ts'
 
@@ -17,7 +17,7 @@ interface Peer {
   pendingEvents: number
 }
 
-export function createPortRpcServer(router: RpcInvoker) {
+function createPortRpcServer(router: RpcInvoker) {
   const ports = new Map<RpcPort, Peer>()
 
   function cancel(peer: Peer, id: number) {
@@ -83,8 +83,11 @@ export function createPortRpcServer(router: RpcInvoker) {
   }
 
   return {
-    attach(port: RpcPort): () => void {
+    attach(port: RpcPort, identity?: RpcPeer): () => void {
       if (ports.has(port)) return () => {}
+      const invoker: RpcInvoker = identity ? {
+        invoke: (route, payload, controller) => router.invoke(route, payload, controller, identity),
+      } : router
       const peer: Peer = { unlisten: () => {}, calls: new Map(), pendingEvents: 0 }
       peer.unlisten = listen(port, message => {
         if (!isMessage(message)) return
@@ -101,7 +104,7 @@ export function createPortRpcServer(router: RpcInvoker) {
             return
           }
           const controller = new AbortController()
-          const call: Call = { controller, frames: evaluate(router, message.route, message.payload, controller), pulling: false, waiting: false }
+          const call: Call = { controller, frames: evaluate(invoker, message.route, message.payload, controller), pulling: false, waiting: false }
           peer.calls.set(id, call)
           void advance(port, peer, id, call)
         } else if (message.type === 'cancel') {
@@ -124,7 +127,7 @@ export function createPortRpcServer(router: RpcInvoker) {
     },
     emit(topic: string, payload: unknown): void {
       if (!ports.size) return
-      const event = { type: 'event', topic, payload }
+      const event = { type: 'event', topic, payload: copyOutput(payload) }
       for (const [port, peer] of ports) {
         if (peer.pendingEvents >= maxPendingEvents) {
           detach(port)
@@ -148,17 +151,20 @@ declare module 'cordis' {
 
 export default class RpcIpc extends Service {
   static inject = ['rpc']
-  private readonly attachPort: (port: RpcPort) => () => void
+  private attachPort!: (port: RpcPort, peer?: RpcPeer) => () => void
 
   constructor(ctx: Context) {
     super(ctx, 'rpcIpc')
-    const server = createPortRpcServer(ctx.rpc)
-    this.attachPort = server.attach
-    ctx.rpc.transport(server.emit)
-    ctx.effect(() => server.close)
   }
 
-  attach(port: RpcPort) {
-    return this.ctx.effect(() => this.attachPort(port))
+  *[Service.init]() {
+    const server = createPortRpcServer(this.ctx.rpc)
+    yield server.close
+    this.attachPort = server.attach
+    yield this.ctx.rpc.transport(server.emit)
+  }
+
+  attach(port: RpcPort, peer?: RpcPeer) {
+    return this.ctx.effect(() => this.attachPort(port, peer))
   }
 }

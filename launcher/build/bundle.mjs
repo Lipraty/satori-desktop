@@ -26,7 +26,6 @@ export async function buildBundle({ project, output, platform = process.platform
     throw new Error(`Refusing to replace a non-Bundle directory: ${output}`)
   }
   const { linked, selectors, names, projectManifest } = await collectLocal(project, root)
-  if (!projectManifest.main) throw new Error(`${project}/${manifestName} does not specify a project entry`)
   const rootManifest = await readJson(join(root, manifestName))
   projectManifest.packageManager ??= rootManifest.packageManager
   const release = releasePath(projectManifest.packageManager)
@@ -41,6 +40,7 @@ export async function buildBundle({ project, output, platform = process.platform
       if (top && projectManifest.files && ![manifestName, lockName, yarnRc, '.yarn'].includes(top)
         && !projectManifest.files.includes(top)) return false
       if (projectState.test(top) || parts.some((name) => projectData.test(name))
+        || (top === 'im' && child === 'assets')
         || (top === '.yarn' && yarnState.test(child ?? ''))) return false
       if ((await stat(path)).isSymbolicLink()) throw new Error(`Bundle project file must not link to a build-machine path: ${path}`)
       return true
@@ -87,7 +87,7 @@ export async function buildBundle({ project, output, platform = process.platform
     }
     projectManifest.resolutions = resolutions
     await writeJson(join(bundle, manifestName), projectManifest)
-    if (!await stat(join(bundle, projectManifest.main))) throw new Error(`Missing Bundle project entry: ${projectManifest.main}`)
+    if (!await stat(join(bundle, 'cordis.yml'))) throw new Error('Missing Cordis project entry: cordis.yml')
     // Start with the selected npm versions in the workspace lock, but not any
     // workspace/portal locators. Yarn writes a new project-specific graph/cache.
     if (!await stat(join(bundle, lockName))) {

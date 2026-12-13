@@ -1,31 +1,41 @@
-import { Element as createElement, escape, isElement, parse, text, unescape } from '@cordisjs/element'
-import type { Element as CordisElement } from '@cordisjs/element'
+import { parse, type Element } from '@cordisjs/element'
+import { parseInternalMedia } from '@satoriapp/protocol/media'
 
-export type Element = CordisElement
-export const Element = Object.assign(createElement, { escape, isElement, parse, text, unescape })
-export { Element as default, Element as h, Element as segment, escape, parse, unescape }
-
-const internalUrl = /^internal[:/](([^/?#]+)\/([^/?#]+)\/([^/?#][^?#]*))(\?[^#]*)?$/
-// Reject segments that can change structure after URL normalization or decoding.
-const unsafePath = /[ \\]|%(?:25)*(?:[01][\da-f]|2f|5c|7f)|(?:^|\/)(?:\.|%(?:25)*2e){1,2}(?:\/|$)/i
-const unsafeUrl = /[\x00-\x1f\x7f]|%(?:25)*00/i
-
-export function parseInternalUrl(input: string): { platform: string, selfId: string, path: string, search: string } | undefined {
-  const match = internalUrl.exec(input)
-  if (!match || unsafePath.test(match[1]) || unsafeUrl.test(input)) return
-  const [, , platform, selfId, path, search = ''] = match
-  return { platform, selfId, path, search }
+export function sanitizeExternalUrl(input: string) {
+  const url = URL.parse(input)
+  if (url?.protocol === 'http:' || url?.protocol === 'https:') return url.href
 }
 
-export function sanitizeExternalUrl(input: string): string | undefined {
-  try {
-    const url = new URL(input)
-    if (url.protocol === 'http:' || url.protocol === 'https:') return url.href
-  } catch {
-    return undefined
+export function resolveMedia(src: string, mediaBase: string) {
+  return parseInternalMedia(src) ? mediaBase + src.slice('internal:'.length) : sanitizeExternalUrl(src)
+}
+
+type ElementPreviews = ReadonlyMap<string, { preview?: (attrs: Record<string, unknown>) => string }>
+
+function textValue(value: unknown) {
+  return typeof value === 'string' ? value : ''
+}
+
+function elementsText(nodes: Element[], elements: ElementPreviews): string {
+  let result = ''
+  for (const { type, attrs, children } of nodes) {
+    switch (type) {
+      case 'text': result += textValue(attrs.content); break
+      case 'br': result += '\n'; break
+      case 'p': result += elementsText(children, elements) + '\n'; break
+      case 'at': result += '@' + (attrs.type === 'all' || attrs.id === 'all' ? 'all' : textValue(attrs.name) || textValue(attrs.id) || 'unknown'); break
+      case 'img': result += '[Image]'; break
+      case 'audio': result += '[Audio]'; break
+      case 'video': result += '[Video]'; break
+      case 'file': result += '[File]'; break
+      case 'quote': result += children.length ? elementsText(children, elements) : textValue(attrs.content) || textValue(attrs.text) || '[Quote]'; break
+      case 'a': result += children.length ? elementsText(children, elements) : textValue(attrs.href) || '[Link]'; break
+      default: result += elements.get(type)?.preview?.(attrs) ?? (children.length ? elementsText(children, elements) : `[${type}]`)
+    }
   }
+  return result
 }
 
-export function parseMessageContent(content: string): Element[] {
-  return Element.parse(content)
+export function messageText(content: string, elements: ElementPreviews): string {
+  return elementsText(parse(content), elements)
 }

@@ -1,55 +1,38 @@
 import { Bot, Context, Universal } from '@satorijs/core'
 import { Buffer } from 'node:buffer'
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import z from 'schemastery'
-import type {} from '@satoriapp/network'
 import type {} from '@satoriapp/ui/server'
-import type {} from '../shared/protocol.ts'
-import { loginQr, readStatus, refreshQr } from './bridge/login.ts'
+import { QqntAssets } from './assets.ts'
+import { loginQr, refreshQr } from './bridge/login.ts'
 import { BridgeTransport, defaultEndpoint, type BridgeConfig } from './bridge/transport.ts'
 import type * as Wire from './bridge/wire.ts'
 import { CrossgramQqntMessageEncoder, decodeChannel, decodeGuild, decodeMessage, decodeUser } from './messages/codec.ts'
 import { conversationPath, fetchMessage, listHistory } from './messages/history.ts'
 
 type AssetKind = 'files' | 'stickers'
+type Config = BridgeConfig & { mediaKey?: string }
 const reconnecting: Universal.Status = 4
 
-export class CrossgramQqntBot extends Bot<BridgeConfig> {
+export class CrossgramQqntBot extends Bot<Config> {
   static inject = ['satori', 'std:http']
   static MessageEncoder = CrossgramQqntMessageEncoder
-  static Config: z<BridgeConfig> = z.object({
+  static Config: z<Config> = z.object({
     endpoint: z.string().default(defaultEndpoint).description('QQNT bridge HTTP origin or API endpoint.'),
     token: z.string().role('secret').description('QQNT bridge bearer token.'),
     wsEndpoint: z.string().description('QQNT bridge event WebSocket URL (defaults to the HTTP endpoint’s events/ws).'),
+    mediaKey: z.string().pattern(/^[0-9a-fA-F]{64}$/).role('secret').description('Optional unique random 32-byte hex media key per project; retain it to restore media across restarts without std:fs.'),
   })
 
   private readonly bridge: BridgeTransport
-  private assetKey?: Buffer
+  private readonly assets: QqntAssets
 
-  constructor(ctx: Context, config: BridgeConfig) {
+  constructor(ctx: Context, config: Config) {
     const bridge = new BridgeTransport(ctx.std.http, config)
     super(ctx, config, 'qqnt')
     this.bridge = bridge
+    this.assets = new QqntAssets(ctx, config.mediaKey, this, bridge)
 
-    this.defineInternalRoute('/asset/:kind/:id', async ({ params, method, headers }) => {
-      if (method !== 'GET') return new Response(null, { status: 405 })
-      const { kind, id } = params
-      if (!this.assetKey || (kind !== 'files' && kind !== 'stickers')) return new Response(null, { status: 404 })
-      const payload = Buffer.from(id, 'base64url')
-      let data: unknown
-      try {
-        const decipher = createDecipheriv('aes-256-gcm', this.assetKey, payload.subarray(0, 12), { authTagLength: 16 })
-        decipher.setAAD(Buffer.from(kind))
-        decipher.setAuthTag(payload.subarray(12, 28))
-        data = JSON.parse(Buffer.concat([decipher.update(payload.subarray(28)), decipher.final()]).toString())
-      } catch {
-        return new Response(null, { status: 404 })
-      }
-      const range = headers.get('range')
-      return this.bridge.request(`${kind}/asset`, { method: 'POST', data, headers: range ? { range } : undefined })
-    })
-
-    ctx.inject(['ui', 'networkLoginQr'], ctx => {
+    ctx.inject(['ui'], ctx => {
       ctx.ui.entry({
         name: 'qqnt',
         dev: new URL('../ui/index.ts', import.meta.url),
@@ -59,13 +42,7 @@ export class CrossgramQqntBot extends Bot<BridgeConfig> {
   }
 
   assetUrl(kind: AssetKind, locator: object) {
-    this.assetKey ??= randomBytes(32)
-    // Media locators can contain host paths and CDN credentials. Only the bot can unwrap them.
-    const iv = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', this.assetKey, iv)
-    cipher.setAAD(Buffer.from(kind))
-    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(locator)), cipher.final()])
-    return this.getInternalUrl(`/asset/${kind}/${Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64url')}`)
+    return this.assets.url(kind, locator)
   }
 
   getLoginQr() {
@@ -77,7 +54,7 @@ export class CrossgramQqntBot extends Bot<BridgeConfig> {
   }
 
   private async refreshLogin(signal?: AbortSignal) {
-    const status = await readStatus(this.bridge, signal)
+    const status = await this.bridge.json<Wire.Status>('status', { timeout: 5000, signal })
     signal?.throwIfAborted()
     if (status.loggedIn === false) {
       const notify = !!this.user && this.status === Universal.Status.OFFLINE
@@ -106,7 +83,9 @@ export class CrossgramQqntBot extends Bot<BridgeConfig> {
     return this.toJSON()
   }
 
-  connect() {
+  async connect() {
+    await this.assets.ready()
+    if (!this.ctx.fiber.isRunning) return
     return this.bridge.connect({
       ready: signal => this.refreshLogin(signal),
       open: () => this.online(),
@@ -150,6 +129,10 @@ export class CrossgramQqntBot extends Bot<BridgeConfig> {
     }
   }
 
+  getConversationList(next?: string): Promise<Universal.List<Universal.Channel>> {
+    return this.getChannelList(undefined, next)
+  }
+
   async getChannelList(guildId?: string, next?: string): Promise<Universal.List<Universal.Channel>> {
     do {
       const { conversations, nextCursor } = await this.bridge.json<Wire.DialogPage>('dialogs', { params: { cursor: next } })
@@ -162,6 +145,7 @@ export class CrossgramQqntBot extends Bot<BridgeConfig> {
   }
 
   async getGuildList(next?: string): Promise<Universal.List<Universal.Guild>> {
+    await this.assets.ready()
     const { conversations, nextCursor } = await this.bridge.json<Wire.DialogPage>('dialogs', { params: { cursor: next } })
     return { data: conversations.filter(item => item.kind === 'group').map(item => decodeGuild(this, item)), next: nextCursor }
   }
@@ -171,6 +155,7 @@ export class CrossgramQqntBot extends Bot<BridgeConfig> {
   }
 
   async getFriendList(next?: string): Promise<Universal.List<Universal.Friend>> {
+    await this.assets.ready()
     const { users, nextCursor } = await this.bridge.json<Wire.ContactPage>('contacts', { params: { cursor: next } })
     return {
       data: users.filter(user => user.id !== this.selfId).map(user => ({ user: decodeUser(this, user) })),
@@ -185,11 +170,13 @@ export class CrossgramQqntBot extends Bot<BridgeConfig> {
   async getMessageList(
     channelId: string, next?: string, direction: Universal.Direction = 'before', limit = 50, order: Universal.Order = 'asc',
   ): Promise<Universal.BidiList<Universal.Message>> {
+    await this.assets.ready()
     const { data, prev, next: continuation } = await listHistory(this.bridge, channelId, next, direction, limit, order)
     return { data: data.map(message => decodeMessage(this, message)), prev, next: continuation }
   }
 
   async getMessage(channelId: string, messageId: string) {
+    await this.assets.ready()
     return decodeMessage(this, await fetchMessage(this.bridge, channelId, messageId))
   }
 
@@ -198,6 +185,7 @@ export class CrossgramQqntBot extends Bot<BridgeConfig> {
   }
 
   async postMessage(manifest: Wire.SendManifest, body: ReadableStream<Uint8Array> | undefined, signal: AbortSignal) {
+    await this.assets.ready()
     const message = await this.bridge.json<Wire.Message>('messages', {
       method: 'POST', data: body, signal,
       headers: { 'x-qqnt-manifest': Buffer.from(JSON.stringify(manifest)).toString('base64url') },

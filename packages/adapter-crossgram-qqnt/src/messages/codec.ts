@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer'
+import { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { at, audio, Element, file, image, MessageEncoder, quote, text, video, type Bot, type Universal } from '@satorijs/core'
 import type * as Wire from '../bridge/wire.ts'
 import type { CrossgramQqntBot } from '../index.ts'
@@ -217,20 +218,9 @@ export class CrossgramQqntMessageEncoder extends MessageEncoder<CrossgramQqntBot
       else if (single?.type === 'media') manifest.media = [single.media]
       else manifest.parts = parts
       if (streams.length > 1) manifest.mediaFraming = 'length-prefixed-v1'
-      let body = streams[0]
-      if (manifest.mediaFraming) {
-        const chunks = frameUploads(streams)
-        body = new ReadableStream<Uint8Array>({
-          async pull(controller) {
-            const { done, value } = await chunks.next()
-            if (done) controller.close()
-            else controller.enqueue(value)
-          },
-          async cancel() {
-            await chunks.return()
-          },
-        })
-      }
+      const body = manifest.mediaFraming
+        ? NodeReadableStream.from(frameUploads(streams)) as ReadableStream<Uint8Array>
+        : streams[0]
       const message = await this.bot.postMessage(manifest, body, controller.signal)
       this.results.push(message)
       this.parts = []

@@ -3,8 +3,28 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./browser": "./ui/MessageContent.vue"
+  },
   "dependencies": {
-    "@cordisjs/element": "^0.3.0"
+    "@cordisjs/element": "^0.3.0",
+    "@satoriapp/protocol": "workspace:*"
+  },
+  "peerDependencies": {
+    "@satoriapp/ui": "workspace:*",
+    "vue": "^3.5.0"
+  },
+  "peerDependenciesMeta": {
+    "@satoriapp/ui": {
+      "optional": true
+    },
+    "vue": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@satoriapp/ui": "workspace:*",
+    "vue": "^3.5.0"
   }
 }

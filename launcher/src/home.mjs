@@ -1,11 +1,11 @@
 import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { parse, stringify } from 'yaml'
+import { legacyVersion, migrateConfig } from './migrate.mjs'
+import { parse, parseDocument, stringify } from 'yaml'
 import { bundleReceipt, dependencyFields, ifMissing, lockName, manifestName, readJson, releasePath, stat, writeJson, yarn, yarnRc } from './yarn.mjs'
 
-const configName = 'satori.yml'
-const configStamp = /^satori\.yml\.preset-v\d+$/
+const previousConfig = 'satori.yml'
+const configName = 'satoriapp.yml'
 const migrationMarker = '.satori-migrate'
 const migrationPaused = '.satori-migration-paused'
 const legacyReceipt = '.satori-preset.json'
@@ -102,10 +102,13 @@ export async function createProject(home, bundle) {
 }
 
 export async function projectStatus(home) {
-  if (await stat(join(home, legacyReceipt))) {
-    return await stat(join(home, migrationPaused)) ? 'paused' : 'legacy'
+  if (await stat(join(home, migrationPaused))) return 'paused'
+  if (await stat(join(home, legacyReceipt))) return 'legacy'
+  if (await stat(join(home, manifestName))) {
+    if (!await stat(join(home, 'cordis.yml')) && await stat(join(home, previousConfig))
+      && await stat(join(home, bundleReceipt))) return 'legacy'
+    return 'existing'
   }
-  if (await stat(join(home, manifestName))) return 'existing'
   return (await ifMissing(readdir(home)))?.length ? 'existing' : 'empty'
 }
 
@@ -198,28 +201,48 @@ async function mergeLegacyLock(home, stage) {
 }
 
 export async function migrateProject(home, bundle, { offline = true } = {}) {
-  const legacy = await readJson(join(home, legacyReceipt))
+  const preset = await readOptionalJson(join(home, legacyReceipt))
+  const legacy = preset ?? await readJson(join(home, bundleReceipt))
   const original = await readJson(join(home, manifestName))
-  const config = join(home, configName)
+  const config = join(home, previousConfig)
   if (!await stat(config)) throw new Error(`Restore the legacy project's configuration before migrating: ${config}`)
+  if (await stat(join(home, configName)) || await stat(join(home, 'cordis.yml')))
+    throw new Error('Migration would overwrite an existing Cordis project. Keep the intended configuration before retrying.')
   return staged(home, async (stage) => {
     await copyTree(bundle, stage)
     const receipt = await readJson(join(stage, bundleReceipt))
     const defaults = await readJson(join(stage, manifestName))
     const manifest = {
       ...defaults, ...original,
-      main: defaults.main, type: defaults.type, packageManager: defaults.packageManager,
+      type: defaults.type, packageManager: defaults.packageManager,
       scripts: { ...defaults.scripts, ...original.scripts },
       resolutions: { ...defaults.resolutions },
     }
+    if (manifest.main === 'index.js') delete manifest.main
+    if (manifest.scripts.start === 'node index.js') manifest.scripts.start = defaults.scripts.start
+    if (original.files) {
+      const oldFiles = ['index.js', 'initialize.js', 'migrate.js', 'schema.js', previousConfig]
+      manifest.files = [...new Set([...original.files.filter(name => !oldFiles.includes(name)), 'cordis.yml', configName])]
+    }
+    // The previous JS template recorded its managed package versions by
+    // descriptor, rather than the root map used by the older offline preset.
+    const managed = (name, spec) => preset ? legacy.roots?.[name] === spec
+      : !!legacy.resolutions?.[`${name}@npm:${spec}`]
     const removed = new Set(legacy.removed)
-    for (const name of Object.keys(legacy.roots ?? {})) {
+    const supplied = preset ? Object.keys(legacy.roots ?? {})
+      : Object.keys(legacy.resolutions).map(key => key.split('@npm:')[0])
+    for (const name of supplied) {
       if (!declaration(original, name)) removed.add(name)
     }
     const user = new Map()
     for (const field of dependencyFields) {
       for (const [name, spec] of Object.entries(original[field] ?? {})) {
-        if (field === 'dependencies' && legacy.roots?.[name] === spec) continue
+        if (field === 'dependencies' && managed(name, spec)) {
+          // A dependency now supplied through a group may still be used independently.
+          if (!preset && !defaults.dependencies?.[name] && receipt.resolutions[`${name}@npm:${spec}`])
+            defaults.dependencies[name] = spec
+          continue
+        }
         user.set(name, field)
         if (defaults[field]?.[name] !== spec) dropBundledResolution(manifest, receipt, name)
       }
@@ -230,7 +253,7 @@ export async function migrateProject(home, bundle, { offline = true } = {}) {
         if (removed.has(name) || (user.has(name) && user.get(name) !== field)) delete next[name]
       }
       for (const [name, spec] of Object.entries(original[field] ?? {})) {
-        if (field !== 'dependencies' || legacy.roots?.[name] !== spec) next[name] = spec
+        if (field !== 'dependencies' || !managed(name, spec)) next[name] = spec
       }
       if (Object.keys(next).length) manifest[field] = next
       else delete manifest[field]
@@ -250,18 +273,20 @@ export async function migrateProject(home, bundle, { offline = true } = {}) {
       const newRc = parse(await readFile(join(stage, yarnRc), 'utf8')) ?? {}
       await writeFile(join(stage, yarnRc), stringify({ ...oldRc, ...newRc, packageExtensions: { ...oldRc.packageExtensions, ...newRc.packageExtensions } }))
     }
-    await cp(config, join(stage, configName), { dereference: true })
-    for (const name of await readdir(home)) {
-      if (configStamp.test(name)) await copyTree(join(home, name), join(stage, name))
-    }
+    const path = join(stage, 'cordis.yml')
+    const root = parseDocument(await readFile(path, 'utf8'))
+    const source = await readFile(config, 'utf8')
+    const migrated = migrateConfig(source, root, { version: await legacyVersion(home) })
+    await writeFile(path, root.toString())
+    await rm(join(stage, configName), { force: true })
+    await writeFile(join(stage, configName), migrated, { mode: 0o600 })
     const files = await readdir(stage)
-    await writeFile(join(stage, migrationMarker), '')
     await writeJson(join(stage, manifestName), manifest)
     await writeJson(join(stage, bundleReceipt), receipt)
     await mergeLegacyLock(home, stage)
     await stageLocalInputs(home, stage)
     await yarn(stage, ['install'], { offline })
-    return publishChanges(home, stage, [...files, 'node_modules', migrationMarker, legacyReceipt, migrationPaused], 'migration')
+    return publishChanges(home, stage, [...files, 'node_modules', previousConfig, migrationMarker, legacyReceipt, migrationPaused], 'migration')
   })
 }
 
@@ -334,22 +359,8 @@ export async function restoreProject(home, { backup, plan }) {
     if (plan.kind === 'migration') {
       await writeFile(join(stage, migrationPaused), '')
       paths.push(migrationPaused)
-      for (const name of await readdir(home)) {
-        if (configStamp.test(name) && !paths.includes(name)) paths.push(name)
-      }
     }
     await publishChanges(home, stage, paths, 'restore')
     return plan.kind === 'migration'
   })
-}
-
-export async function startProject(project, home) {
-  const manifest = await readJson(join(project, manifestName))
-  if (typeof manifest.main !== 'string' || isAbsolute(manifest.main)) throw new Error(`No local project entry in ${join(project, manifestName)}`)
-  const entry = join(project, manifest.main)
-  const child = relative(project, entry)
-  if (child === '..' || child.startsWith(`..${sep}`)) throw new Error('The project entry must be inside its project directory.')
-  const { start } = await import(/* @vite-ignore */ pathToFileURL(entry).href)
-  if (typeof start !== 'function') throw new Error(`Project entry ${entry} must export start({ home }).`)
-  return start({ home })
 }

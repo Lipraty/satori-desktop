@@ -1,56 +1,14 @@
-import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { findPackageJSON } from 'node:module'
 import { isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type Include from '@cordisjs/include'
-import { getImporter, setImporter, Spec, unwrapExports, type Importer, type SpecHost } from '@cordisjs/spec'
-import type { Component, Context } from 'cordis'
+import { unwrapExports } from '@cordisjs/spec'
+import type { Component } from 'cordis'
 import { resolve } from 'import-meta-resolve'
 import type Schema from 'schemastery'
 import { discover, isAdapter, packageRoot, readMetadata } from './catalog.ts'
 import { groupName, nested, type ConfigDeclaration } from './groups.ts'
 import type { PluginMetadata, ConfigTreeOptions } from './index.ts'
-
-type ImportParent = [base: string, from?: string]
-type ImportScope = (name: string, parent: ImportParent, attributes: ImportAttributes) => Promise<unknown>
-type Bridge = { add(scope: ImportScope): string, remove(prefix: string): void }
-
-const protocol = 'satori-import://'
-const bridges = new WeakMap<Importer, Bridge>()
-
-function createBridge(previous: Importer | undefined): Bridge {
-  const scopes = new Map<string, ImportScope>()
-  // Spec rc.0 exposes a process-wide importer; dispatch only the parents
-  // belonging to these Include hosts, leaving other Cordis trees alone.
-  const importer: Importer = (name, parent, attributes) => {
-    if (parent?.startsWith(protocol)) {
-      const end = parent.indexOf('/', protocol.length)
-      const scope = scopes.get(parent.slice(0, end + 1))
-      if (scope) {
-        const anchor = JSON.parse(Buffer.from(parent.slice(end + 1, -1), 'base64url').toString()) as ImportParent
-        return scope(name, anchor, attributes)
-      }
-    }
-    if (previous) return previous(name, parent, attributes)
-    const specifier = parent && name.startsWith('.') ? new URL(name, parent).href : name
-    return import(/* @vite-ignore */ specifier, { with: attributes })
-  }
-  const bridge: Bridge = {
-    add(scope) {
-      const prefix = `${protocol}${randomUUID()}/`
-      scopes.set(prefix, scope)
-      return prefix
-    },
-    remove(prefix) {
-      scopes.delete(prefix)
-      if (!scopes.size && getImporter() === importer) setImporter(previous)
-    },
-  }
-  bridges.set(importer, bridge)
-  setImporter(importer)
-  return bridge
-}
 
 const notFound = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ERR_MODULE_NOT_FOUND'
 
@@ -58,19 +16,15 @@ function key(name: string, from?: string) { return from ? `${from}\0${name}` : n
 
 export class PluginImports {
   readonly catalog: Map<string, PluginMetadata>
-  readonly components = new Map<string, Component>()
-  private readonly scopedComponents = new Map<string, Component>()
+  private readonly components = new Map<string, Component>()
   private readonly scopedMetadata = new Map<string, PluginMetadata>()
-  private readonly descriptions = new Map<string, Promise<PluginMetadata | undefined>>()
   private readonly base: string
-  private readonly prefix: string
-  private readonly nested = new WeakMap<typeof Include, typeof Include>()
   private readonly refined = new Map<string, WeakMap<Schema, Schema | undefined>>()
 
   private readonly plugins: ConfigTreeOptions['plugins']
   private readonly packageBase?: string
 
-  constructor(ctx: Context, url: URL, plugins: ConfigTreeOptions['plugins'], packageBase?: string) {
+  constructor(url: URL, plugins: ConfigTreeOptions['plugins'], packageBase?: string) {
     this.base = new URL('.', url).href
     this.plugins = plugins
     this.packageBase = packageBase
@@ -79,17 +33,11 @@ export class PluginImports {
       ['@cordisjs/include', { label: 'Include' }],
       ...Object.entries(plugins ?? {}),
     ])
-    const current = getImporter()
-    const bridge = (current && bridges.get(current)) || createBridge(current)
-    this.prefix = bridge.add((name, parent, attributes) => this.import(name, parent, attributes))
-    ctx.effect(() => () => bridge.remove(this.prefix))
   }
 
   async prepare() {
     for (const [name, metadata] of await discover(new URL(this.base))) {
-      const item = { ...metadata, ...this.catalog.get(name) }
-      this.catalog.set(name, item)
-      this.descriptions.set(name, Promise.resolve(item))
+      this.catalog.set(name, { ...metadata, ...this.catalog.get(name) })
     }
     if (this.packageBase && new URL('.', this.packageBase).href !== this.base) {
       // Dev Homes share the project's dependencies, which Yarn may hoist.
@@ -120,26 +68,14 @@ export class PluginImports {
   }
 
   component(name: string, from?: string) {
-    return this.plugins?.[name]?.component ?? (from ? this.scopedComponents : this.components).get(key(name, from))
+    return this.plugins?.[name]?.component ?? this.components.get(key(name, from))
   }
 
-  describe(name: string, from?: string): Promise<PluginMetadata | undefined> {
+  async describe(name: string, from?: string) {
+    const cache = from ? this.scopedMetadata : this.catalog
     const id = key(name, from)
-    let task = this.descriptions.get(id)
-    if (!task) {
-      task = this.readDescription(name, from)
-      this.descriptions.set(id, task)
-      // A missing package can be installed later without restarting the host.
-      void task.then(metadata => {
-        if (!metadata) this.descriptions.delete(id)
-      }, () => this.descriptions.delete(id))
-    }
-    return task
-  }
-
-  private async readDescription(name: string, from?: string) {
-    const supplied = from ? this.plugins?.[name] : this.catalog.get(name)
-    if (!packageRoot.test(name) || name === groupName || name === '@cordisjs/include') return supplied
+    const supplied = cache.get(id) ?? this.plugins?.[name]
+    if (supplied || !packageRoot.test(name)) return supplied
     let path: string | undefined
     let parents: Iterable<string>
     try {
@@ -157,9 +93,8 @@ export class PluginImports {
         if (!notFound(error)) throw error
       }
     }
-    const resolved = path && await readMetadata(path, name)
-    const metadata = resolved ? { ...resolved, ...supplied } : supplied
-    if (metadata) (from ? this.scopedMetadata : this.catalog).set(key(name, from), metadata)
+    const metadata = path ? await readMetadata(path, name) : undefined
+    if (metadata) cache.set(id, metadata)
     return metadata
   }
 
@@ -187,34 +122,20 @@ export class PluginImports {
 
   async groupInitial(name: string): Promise<ConfigDeclaration[]> {
     const url = this.resolve(name, this.base)
+    // Resolve the group selected by this project's manifest, not the host's dependencies.
     const { initial } = await import(/* @vite-ignore */ url)
     if (!Array.isArray(initial)) throw new Error('The package does not export initial group members.')
     return initial
   }
 
-  private async import(name: string, [base, from]: ImportParent, attributes: ImportAttributes) {
+  async import({ name, from }: ConfigDeclaration, base = this.base) {
     const supplied = this.plugins?.[name]?.component
     if (supplied) return { default: supplied }
     const url = this.resolve(name, base, from)
-    const exports = await import(/* @vite-ignore */ url, { with: attributes })
+    const exports = await import(/* @vite-ignore */ url)
     const component = unwrapExports(exports) as Component
     if ((from || base === this.base) && (typeof component === 'function' || typeof component?.apply === 'function')) {
-      (from ? this.scopedComponents : this.components).set(key(name, from), component)
-    }
-    if (name === '@cordisjs/include' && typeof component === 'function') {
-      const IncludeComponent = component as typeof Include
-      let NestedInclude = this.nested.get(IncludeComponent)
-      if (!NestedInclude) {
-        const scope = this
-        NestedInclude = class extends IncludeComponent {
-          constructor(ctx: Context, config: Include.Config) {
-            super(ctx, config)
-            scope.bind(ctx, this)
-          }
-        }
-        this.nested.set(IncludeComponent, NestedInclude)
-      }
-      return { default: NestedInclude }
+      this.components.set(key(name, from), component)
     }
     return exports
   }
@@ -222,7 +143,7 @@ export class PluginImports {
   async load(name: string, from?: string): Promise<Component> {
     const cached = this.component(name, from)
     if (cached) return cached
-    const component = unwrapExports(await this.import(name, [this.base, from], {})) as Component
+    const component = unwrapExports(await this.import({ name, from })) as Component
     if (typeof component === 'function' || typeof component?.apply === 'function') return component
     throw new TypeError('Module does not export a Cordis component.')
   }
@@ -237,49 +158,5 @@ export class PluginImports {
     if (!cached) this.refined.set(name, cached = new WeakMap())
     if (!cached.has(schema)) cached.set(schema, refine(schema))
     return cached.get(schema)
-  }
-
-  bind(ctx: Context, include: Include) {
-    const base = new URL('.', include.url).href
-    const context = (from?: string) => {
-      const parent = Buffer.from(JSON.stringify([base, from])).toString('base64url')
-      return include.ctx.intercept('std:fs', { baseUrl: `${this.prefix}${parent}/` })
-    }
-    // Only the SpecHost view uses the import parent. Plugins and Include still
-    // resolve filesystem paths against the real manifest directory.
-    const host: SpecHost = {
-      ctx: context(),
-      attach: include.attach.bind(include),
-      commit: include.commit.bind(include),
-      detach: include.detach.bind(include),
-      locate: include.locate.bind(include),
-      report: include.report.bind(include),
-      settle: include.settle.bind(include),
-    }
-    ctx[Spec.hostKey] = host
-    const origins = new Map<string, SpecHost>()
-    const hosted = new Set([host])
-    const spec = ctx.registry.resolve(Spec)
-    ctx.on('internal/fiber', fiber => {
-      if (fiber.uid === null || fiber.runtime?.callback !== spec || !hosted.has(fiber.ctx[Spec.hostKey]!)) return
-      // Group uses native Specs. Set the import parent on each Spec's own
-      // context before its constructor captures it; children without `from`
-      // use the project even when their parent was seeded by a package.
-      const from = (fiber.config as ConfigDeclaration).from
-      if (!from) {
-        fiber.ctx[Spec.hostKey] = host
-        return
-      }
-      let origin = origins.get(from)
-      if (!origin) {
-        origin = { ...host, ctx: context(from) }
-        origins.set(from, origin)
-        hosted.add(origin)
-      }
-      fiber.ctx[Spec.hostKey] = origin
-    }, { global: true })
-    ctx.effect(() => () => {
-      if (ctx[Spec.hostKey] === host) delete ctx[Spec.hostKey]
-    })
   }
 }

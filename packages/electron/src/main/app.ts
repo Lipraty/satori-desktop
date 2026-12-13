@@ -1,6 +1,5 @@
-import { join } from 'node:path'
 import { Service, type Context, type Namespace } from 'cordis'
-import { app, type Event } from 'electron'
+import { app } from 'electron'
 
 declare module 'cordis' {
   interface Context {
@@ -9,43 +8,20 @@ declare module 'cordis' {
   }
 }
 
-export interface ElectronAppPaths {
-  readonly userData: string
-  readonly sessionData: string
-  readonly cache: string
-  readonly logs: string
-  readonly temp: string
-  readonly downloads: string
-}
-
 export class ElectronApp extends Service {
-  private quitting = false
+  isQuitting = false
 
   constructor(ctx: Context) {
     super(ctx, 'electron:app')
     ctx.reflect.namespace('electron')
   }
 
-  async [Service.init]() {
-    this.onBeforeQuit(() => { this.quitting = true })
-    await app.whenReady()
+  [Service.init]() {
+    this.on('before-quit', () => { this.isQuitting = true })
+    return app.whenReady()
   }
 
-  get paths(): ElectronAppPaths {
-    const sessionData = app.getPath('sessionData')
-    return {
-      userData: app.getPath('userData'),
-      sessionData,
-      cache: join(sessionData, 'Cache'),
-      logs: app.getPath('logs'),
-      temp: app.getPath('temp'),
-      downloads: app.getPath('downloads'),
-    }
-  }
-
-  get isQuitting(): boolean {
-    return this.quitting
-  }
+  get userData() { return app.getPath('userData') }
 
   quit(): void {
     app.quit()
@@ -55,31 +31,11 @@ export class ElectronApp extends Service {
     app.exit(code)
   }
 
-  onActivate(listener: (event: Event, hasVisibleWindows: boolean) => void): () => void {
+  on(name: 'activate' | 'before-quit' | 'second-instance' | 'window-all-closed', listener: () => void) {
+    const events: NodeJS.EventEmitter = app
     return this.ctx.effect(() => {
-      app.on('activate', listener)
-      return () => { app.off('activate', listener) }
-    })
-  }
-
-  onBeforeQuit(listener: (event: Event) => void): () => void {
-    return this.ctx.effect(() => {
-      app.on('before-quit', listener)
-      return () => { app.off('before-quit', listener) }
-    })
-  }
-
-  onSecondInstance(listener: () => void): () => void {
-    return this.ctx.effect(() => {
-      app.on('second-instance', listener)
-      return () => { app.off('second-instance', listener) }
-    })
-  }
-
-  onWindowAllClosed(listener: () => void): () => void {
-    return this.ctx.effect(() => {
-      app.on('window-all-closed', listener)
-      return () => { app.off('window-all-closed', listener) }
+      events.on(name, listener)
+      return () => { events.off(name, listener) }
     })
   }
 }

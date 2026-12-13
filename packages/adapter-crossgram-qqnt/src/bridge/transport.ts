@@ -1,4 +1,5 @@
 import type { Http } from '@cordisjs/http'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type * as Wire from './wire.ts'
 
 export const defaultEndpoint = 'http://127.0.0.1:18767/v1'
@@ -24,7 +25,6 @@ export class BridgeTransport {
   private readonly headers: Record<string, string>
   private controller?: AbortController
   private socket?: WebSocket
-  private retry?: NodeJS.Timeout
   private lastEventId?: string
 
   constructor(http: Http, config: BridgeConfig) {
@@ -80,8 +80,6 @@ export class BridgeTransport {
   disconnect() {
     this.controller?.abort()
     this.controller = undefined
-    clearTimeout(this.retry)
-    this.retry = undefined
     this.socket?.close(1000)
     this.socket = undefined
   }
@@ -124,7 +122,6 @@ export class BridgeTransport {
   }
 
   private scheduleReconnect(signal: AbortSignal, events: BridgeEvents) {
-    this.retry = setTimeout(() => { void this.openEvents(signal, events) }, 1000)
-    this.retry.unref()
+    void sleep(1000, undefined, { signal, ref: false }).then(() => this.openEvents(signal, events), () => {})
   }
 }

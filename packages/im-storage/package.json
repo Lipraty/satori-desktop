@@ -1,0 +1,16 @@
+{
+  "name": "@satoriapp/im-storage",
+  "displayName": "IM Storage",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "cordis": {},
+  "dependencies": {
+    "@cordisjs/element": "^0.3.0",
+    "@cordisjs/fs": "2.0.0-rc.2",
+    "@satoriapp/protocol": "workspace:*",
+    "cordis": "4.0.0-rc.15",
+    "schemastery": "^3.18.0"
+  }
+}

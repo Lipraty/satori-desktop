@@ -1,13 +1,11 @@
 import type {} from '@cordisjs/http'
-import type { IM, LoginSelector } from '@satoriapp/im'
 import {
-  decodeError, decodeResult, parseInternalMediaPath, resolveLogin, sapActions, SapError,
-  type ConversationEntry, type ImEvents, type ImMessage, type List, type Login, type LoginIdentity, type LoginMethods, type MediaResolver, type SapAction,
+  Account, decodeError, decodeResult, parseInternalMediaPath, sapActions, SapError,
+  type ConversationEntry, type IdentifiedLogin, type IM, type ImEvents, type ImHooks, type ImLogin, type ImMessage, type List, type Login,
+  type LoginIdentity, type MediaResolver, type SapAction,
 } from '@satoriapp/protocol'
 import { normalize } from '@satorijs/element'
 import { Context } from 'cordis'
-
-type Hooks = { [K in keyof ImEvents as `im/${K}`]: (event: ImEvents[K]) => void }
 
 const maxResponseBytes = 16 * 1024 * 1024
 const maxErrorBytes = 64 * 1024
@@ -18,35 +16,50 @@ async function readJson(response: Response, maxBytes: number): Promise<unknown> 
     void response.body.cancel().catch(() => {})
     throw new SapError('unavailable')
   }
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let text = ''
   let size = 0
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > maxBytes) {
-        void reader.cancel().catch(() => {})
-        throw new SapError('unavailable')
-      }
-      text += decoder.decode(value, { stream: true })
+  const bounded = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      size += chunk.byteLength
+      if (size > maxBytes) throw new SapError('unavailable')
+      controller.enqueue(chunk)
+    },
+  }))
+  return new Response(bounded).json()
+}
+
+export function createMediaResolver(ctx: Context, api: URL, token: string, lifetime: AbortSignal): MediaResolver {
+  return async (target, range, signal) => {
+    if (lifetime.aborted || !ctx.fiber.isRunning) throw new SapError('unavailable')
+    const path = `${target.platform}/${target.selfId}/${target.path}`
+    if (!parseInternalMediaPath(`/media/internal/${path}`, target.search)) return
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}` }
+    if (range !== undefined) headers.Range = range
+    const combined = signal ? AbortSignal.any([lifetime, signal]) : lifetime
+    let response: Response
+    try {
+      response = await ctx.std.http(new URL(`internal/${path}${target.search}`, api), {
+        method: 'GET', headers, redirect: 'error', signal: combined,
+      })
+    } catch {
+      if (signal?.aborted) throw signal.reason
+      throw new SapError('unavailable')
     }
-    return JSON.parse(text + decoder.decode())
-  } finally {
-    reader.releaseLock()
+    if (combined.aborted || !ctx.fiber.isRunning) {
+      void response.body?.cancel().catch(() => {})
+      if (signal?.aborted) throw signal.reason
+      throw new SapError('unavailable')
+    }
+    if (response.status === 404) {
+      void response.body?.cancel().catch(() => {})
+      return
+    }
+    const contentRange = response.headers.get('content-range') ?? undefined
+    return {
+      type: 'stream', stream: response.body, status: response.status,
+      contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+      ...(contentRange && { contentRange }),
+    }
   }
-}
-
-function copyLogin(login: Login): Login {
-  return { ...login, features: [...login.features], ...(login.user && { user: { ...login.user } }) }
-}
-
-function sameLogin(left: Login, right: Login) {
-  if (left.platform && right.platform && left.user?.id && right.user?.id)
-    return left.platform === right.platform && left.user.id === right.user.id
-  return left.sn === right.sn
 }
 
 export class SapIM implements IM {
@@ -54,14 +67,14 @@ export class SapIM implements IM {
   private readonly api: URL
   private readonly token: string
   private readonly lifetime = new AbortController()
-  private logins: Login[]
+  readonly account = new Account()
   private loginRevision = 0
 
-  constructor(ctx: Context, api: URL, token: string, logins: Login[]) {
+  constructor(ctx: Context, api: URL, token: string, logins: IdentifiedLogin[]) {
     this.ctx = ctx
     this.api = api
     this.token = token
-    this.logins = logins.map(copyLogin)
+    for (const login of logins) this.bind(login)
   }
 
   // The receiver follows the same service isolation rule as Cordis Service.
@@ -82,33 +95,24 @@ export class SapIM implements IM {
     if (type === 'login-added' || type === 'login-updated' || type === 'login-removed') {
       const login = (event as ImEvents['login-added']).login
       this.loginRevision++
-      let position = this.logins.findIndex(existing => sameLogin(existing, login))
-      if (type === 'login-removed') {
-        // A delayed removal for an old serial must not remove a replacement.
-        if (position !== -1 && this.logins[position].sn === login.sn) this.logins.splice(position, 1)
-      } else {
-        if (position === -1) {
-          position = this.logins.length
-          this.logins.push(copyLogin(login))
-        } else {
-          this.logins[position] = copyLogin(login)
-        }
-        // A newly assigned serial supersedes any stale serial for another login.
-        for (let index = this.logins.length - 1; index >= 0; index--) {
-          if (index !== position && this.logins[index].sn === login.sn) {
-            this.logins.splice(index, 1)
-            if (index < position) position--
-          }
-        }
+      const previous = this.account.logins.find(item => item.sn === login.sn)
+      const removed = type === 'login-removed'
+      if (previous && (removed || previous.platform !== login.platform || previous.user.id !== login.user?.id)) {
+        previous.status = 0
+        delete previous.sn
       }
+      if (!removed && login.platform && login.user) this.bind({ ...login, platform: login.platform, user: login.user })
+    } else if (type === 'conversation-updated') {
+      const entry = event as ConversationEntry
+      entry.login = this.bind(entry.login, false)
     }
     if (dispatch) this.dispatch(type, event)
   }
 
   dispatch(type: keyof ImEvents, event: ImEvents[keyof ImEvents]) {
     if (this.lifetime.signal.aborted || !this.ctx.fiber.isRunning) return
-    const name: keyof Hooks = `im/${type}`
-    const args = [event] as Parameters<Hooks[keyof Hooks]>
+    const name: keyof ImHooks = `im/${type}`
+    const args = [event] as Parameters<ImHooks[keyof ImHooks]>
     void this.ctx.parallel(this, name, ...args).catch(error => this.ctx.logger.error(error))
   }
 
@@ -172,13 +176,15 @@ export class SapIM implements IM {
     const revision = this.loginRevision
     const logins = await this.request('login.list', []) as Login[]
     // Login events received during the request are newer than its snapshot.
-    if (revision !== this.loginRevision) return this.logins.map(copyLogin)
-    this.logins = logins.map(copyLogin)
+    if (revision !== this.loginRevision) return this.account.logins.flatMap(({ sn, adapter, platform, status, features, user, hidden }) =>
+      sn == null || adapter == null || !features ? [] : [{ sn, adapter, platform, status, features: [...features], user: { ...user }, hidden }])
     return logins
   }
 
   async getConversationList() {
-    return await this.request('conversation.list', []) as List<ConversationEntry>
+    const result = await this.request('conversation.list', []) as List<ConversationEntry>
+    for (const entry of result.data) entry.login = this.bind(entry.login, false)
+    return result
   }
 
   private async upload(identity: LoginIdentity, files: Blob[]) {
@@ -195,72 +201,32 @@ export class SapIM implements IM {
     })
   }
 
-  as(selector: LoginSelector): LoginMethods {
-    this.requireLive()
-    const identity = resolveLogin(selector, this.logins)
-    const call = <T>(action: SapAction, args: readonly unknown[]) => this.request(action, args, identity) as Promise<T>
-    return {
-      getUser: (...args) => call('user.get', args),
-      getFriendList: (...args) => call('friend.list', args),
-      getGuild: (...args) => call('guild.get', args),
-      getGuildList: (...args) => call('guild.list', args),
-      getGuildMember: (...args) => call('guild.member.get', args),
-      getGuildMemberList: (...args) => call('guild.member.list', args),
-      getChannel: (...args) => call('channel.get', args),
-      getChannelList: (...args) => call('channel.list', args),
-      createDirectChannel: (...args) => call('user.channel.create', args),
-      createUpload: (...files) => this.upload(identity, files),
-      createMessage: async (channelId, content) => {
-        this.requireLive()
-        const markup = normalize(content).join('')
-        try {
-          const messages = await call<ImMessage[]>('message.create', [channelId, markup])
-          if (!messages.length) throw new SapError('send_unconfirmed')
-          return messages
-        } catch (error) {
-          // Once dispatched, a lost response cannot establish whether the send committed.
-          if (error instanceof SapError && error.code === 'unavailable') throw new SapError('send_unconfirmed')
-          throw error
-        }
-      },
-      getMessageList: (...args) => call('message.list', args),
-      readMessage: (...args) => call('message.read', args),
-      deleteMessage: (...args) => call('message.delete', args),
-      hideMessage: (...args) => call('message.hide', args),
-      pinConversation: (...args) => call('conversation.pin', args),
+  private bind(value: IdentifiedLogin, update = true): ImLogin {
+    const identity = { platform: value.platform, selfId: value.user.id }
+    const sid = `${value.platform}:${value.user.id}` as const
+    const existing = this.account.logins[sid]
+    if (existing) return update ? Object.assign(existing, structuredClone(value)) : existing
+    const login = { ...structuredClone(value), sid } as ImLogin
+    for (const [name, action] of Object.entries(sapActions)) {
+      if (name === 'login.list' || name === 'conversation.list') continue
+      const value = name === 'message.create' ? this.send.bind(this, identity)
+        : name === 'upload.create' ? (...files: Blob[]) => this.upload(identity, files)
+        : (...args: unknown[]) => this.request(name as SapAction, args, identity)
+      Object.defineProperty(login, action.name, { value })
     }
+    return this.account.bind(login)
   }
 
-  readonly openMedia: MediaResolver = async (target, range, signal) => {
+  private async send(identity: LoginIdentity, channelId: string, content: Parameters<ImLogin['createMessage']>[1]) {
     this.requireLive()
-    const path = `${target.platform}/${target.selfId}/${target.path}`
-    if (!parseInternalMediaPath(`/media/internal/${path}`, target.search)) return
-    const headers = this.headers()
-    if (range !== undefined) headers.Range = range
-    const combined = signal ? AbortSignal.any([this.lifetime.signal, signal]) : this.lifetime.signal
-    let response: Response
+    const markup = normalize(content).join('')
     try {
-      response = await this.ctx.std.http(new URL(`internal/${path}${target.search}`, this.api), {
-        method: 'GET', headers, redirect: 'error', signal: combined,
-      })
-    } catch {
-      if (signal?.aborted) throw signal.reason
-      throw new SapError('unavailable')
-    }
-    if (combined.aborted || !this.ctx.fiber.isRunning) {
-      void response.body?.cancel().catch(() => {})
-      if (signal?.aborted) throw signal.reason
-      throw new SapError('unavailable')
-    }
-    if (response.status === 404) {
-      void response.body?.cancel().catch(() => {})
-      return
-    }
-    const contentRange = response.headers.get('content-range') ?? undefined
-    return {
-      type: 'stream', stream: response.body, status: response.status,
-      contentType: response.headers.get('content-type') ?? 'application/octet-stream',
-      ...(contentRange && { contentRange }),
+      const messages = await this.request('message.create', [channelId, markup], identity) as ImMessage[]
+      if (!messages.length) throw new SapError('send_unconfirmed')
+      return messages
+    } catch (error) {
+      if (error instanceof SapError && error.code === 'unavailable') throw new SapError('send_unconfirmed')
+      throw error
     }
   }
 }

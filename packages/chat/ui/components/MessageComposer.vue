@@ -9,6 +9,7 @@ const props = defineProps<{
   reply?: { id: string, author: string, preview: string }
   busy: boolean
   disabled: boolean
+  portalTarget?: HTMLElement
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: string]
@@ -127,7 +128,7 @@ onBeforeUnmount(() => {
             </svg>
           </button>
         </PopoverTrigger>
-        <PopoverPortal to=".satori-shell">
+        <PopoverPortal :to="portalTarget">
           <PopoverContent
             class="emoji-picker" side="top" align="start" :side-offset="8" :collision-padding="8"
             aria-label="Choose an emoji" @close-auto-focus="restoreEmojiFocus"

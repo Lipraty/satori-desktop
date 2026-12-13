@@ -42,6 +42,6 @@ export function provideTheme(): Theme {
 
 export function useTheme(): Theme {
   const theme = inject(themeKey)
-  if (!theme) throw new Error('Appearance settings require the Satori application shell')
+  if (!theme) throw new Error('Appearance settings require the Satori WebUI')
   return theme
 }

@@ -8,7 +8,9 @@ declare module 'cordis' {
   }
 }
 
-export interface ElectronWindowOptions extends Pick<BrowserWindowConstructorOptions, 'width' | 'height' | 'minWidth' | 'minHeight' | 'show' | 'title' | 'backgroundColor'> {
+export interface ElectronWindowOptions extends Pick<BrowserWindowConstructorOptions,
+  'width' | 'height' | 'minWidth' | 'minHeight' | 'show' | 'title' | 'backgroundColor'
+  | 'titleBarStyle' | 'trafficLightPosition' | 'titleBarOverlay'> {
   url: string | URL
   preload: string
 }
@@ -26,7 +28,8 @@ export class ElectronWindows extends Service {
     super(ctx, 'electron:windows')
   }
 
-  open({ url, preload, width, height, minWidth, minHeight, show, title, backgroundColor }: ElectronWindowOptions): BrowserWindow {
+  open({ url, preload, width, height, minWidth, minHeight, show, title, backgroundColor,
+    titleBarStyle, trafficLightPosition, titleBarOverlay }: ElectronWindowOptions): BrowserWindow {
     const target = new URL(url)
     if (!['file:', 'http:', 'https:'].includes(target.protocol)
       && !(target.hostname && this.ctx.electron.protocol.isManaged(target.protocol.slice(0, -1))))
@@ -36,10 +39,7 @@ export class ElectronWindows extends Service {
     const dispose = this.ctx.effect(() => {
       window = new BrowserWindow({
         width, height, minWidth, minHeight, show, title, backgroundColor,
-        titleBarStyle: 'hidden',
-        ...(process.platform === 'darwin'
-          ? { trafficLightPosition: { x: 12, y: 14 } }
-          : { titleBarOverlay: { height: 44 } }),
+        titleBarStyle, trafficLightPosition, titleBarOverlay,
         webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, preload },
       })
       const id = window.id
@@ -70,10 +70,6 @@ export class ElectronWindows extends Service {
     return window
   }
 
-  get(id: number): BrowserWindow | undefined {
-    return this.owned.get(id)?.window
-  }
-
   list(): BrowserWindow[] {
     return Array.from(this.owned.values(), ({ window }) => window)
   }
@@ -85,8 +81,8 @@ export class ElectronWindows extends Service {
     return window ? this.owned.get(window.id) : undefined
   }
 
-  isOwnedWebContents(contents: WebContents): boolean {
-    return this.findOwner(contents) !== undefined
+  ownerOf(contents: WebContents) {
+    return this.findOwner(contents)?.window
   }
 
   isOwnedFrame(event: IpcMainEvent | IpcMainInvokeEvent): boolean

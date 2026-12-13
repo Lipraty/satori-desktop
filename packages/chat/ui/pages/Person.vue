@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { parseInternalUrl, sanitizeExternalUrl } from '@satoriapp/element'
-import { useContext, useNavigation, useRpc } from '@satoriapp/ui'
-import { computed, onScopeDispose, reactive, ref, shallowReactive, watch } from 'vue'
+import { resolveMedia } from '@satoriapp/element'
+import { useContext, useNavigation, usePages, useRpc } from '@satoriapp/ui'
+import { computed, onScopeDispose, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 import type { PersonFriend, PersonLogin } from '../../shared/protocol.ts'
 import PlatformBadge from '../components/PlatformBadge.vue'
 
@@ -10,6 +10,7 @@ interface ContactSource {
   friends: PersonFriend[]
   loading: boolean
   error: string
+  cancel?: () => void
 }
 
 interface Contact {
@@ -22,8 +23,11 @@ interface Contact {
 const ctx = useContext()
 const rpc = ctx.rpc
 const navigate = useNavigation()
+const pages = usePages()
+const chatPage = computed(() => pages.value.find(page => page.id === 'chat'))
 const mediaBase = ctx.get('mediaBase') ?? '/media/internal/'
-const { value: loginList, status: loginStatus, error: loginFailure } = useRpc(() => rpc.call('login.list', { watch: true }))
+const query = shallowRef({ watch: true })
+const { value: loginList, status: loginStatus, error: loginFailure } = useRpc(() => rpc.call('login.list', query.value))
 const loginError = computed(() => {
   const cause = loginFailure.value
   if (cause !== undefined) return cause instanceof Error ? cause.message : String(cause)
@@ -39,6 +43,7 @@ const opening = ref(false)
 const openError = ref('')
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
 let disposed = false
+let openingCall: { cancel(): void } | undefined
 
 const connections = computed(() => {
   const adapters = new Set((logins.value ?? []).map(login => login.adapter))
@@ -68,6 +73,11 @@ const contacts = computed(() => {
 })
 const selected = computed(() => contacts.value.find(contact => contact.key === selectedKey.value) ?? contacts.value[0])
 watch(() => selected.value?.key, () => { openError.value = '' })
+watch(contacts, next => {
+  if (!brokenAvatars.value.size) return
+  const avatars = new Set(next.map(contact => contact.user.avatar))
+  for (const avatar of brokenAvatars.value) if (!avatars.has(avatar)) brokenAvatars.value.delete(avatar)
+})
 
 function accountName(login: PersonLogin) {
   return login.user?.name || login.user?.id || `${login.platform} #${login.sn}`
@@ -82,7 +92,10 @@ function acceptLogins(next: readonly PersonLogin[]) {
   const eligible = next.filter(login => login.status === 1 && login.features.includes('friend.list'))
   for (const [sn, source] of sources) {
     const login = eligible.find(item => item.sn === sn)
-    if (!login || source.identity !== identity(login)) sources.delete(sn)
+    if (!login || source.identity !== identity(login)) {
+      source.cancel?.()
+      sources.delete(sn)
+    }
   }
   for (const login of eligible) {
     if (sources.has(login.sn)) continue
@@ -95,9 +108,13 @@ function acceptLogins(next: readonly PersonLogin[]) {
 async function loadFriends(login: PersonLogin, source: ContactSource) {
   let next: string | undefined
   const seen = new Set<string>()
+  const cursors = new Set<string>()
   try {
     do {
-      const page = await rpc.call('friend.list', { login: { sn: login.sn }, body: next === undefined ? {} : { next } })
+      const call = rpc.call('friend.list', { login: { sn: login.sn }, body: next === undefined ? {} : { next } })
+      source.cancel = () => call.cancel()
+      const page = await call
+      source.cancel = undefined
       if (disposed || sources.get(login.sn) !== source) return
       for (const friend of page.data) {
         const id = friend.user?.id
@@ -106,13 +123,25 @@ async function loadFriends(login: PersonLogin, source: ContactSource) {
         source.friends.push(friend)
       }
       next = page.next
+      if (next && cursors.has(next)) throw new Error('Contact pagination did not advance.')
+      if (next) cursors.add(next)
     } while (next)
   } catch (cause) {
     if (!disposed && sources.get(login.sn) === source)
       source.error = cause instanceof Error ? cause.message : String(cause)
   } finally {
+    source.cancel = undefined
     if (!disposed && sources.get(login.sn) === source) source.loading = false
   }
+}
+
+function retryFriends(sn: number) {
+  const login = logins.value?.find(item => item.sn === sn && item.status === 1 && item.features.includes('friend.list'))
+  if (!login) return
+  sources.get(sn)?.cancel?.()
+  const source = reactive<ContactSource>({ identity: identity(login), friends: [], loading: true, error: '' })
+  sources.set(sn, source)
+  void loadFriends(login, source)
 }
 
 function initials(name: string) {
@@ -122,32 +151,42 @@ function initials(name: string) {
 
 function avatarUrl(avatar?: string) {
   if (!avatar || brokenAvatars.value.has(avatar)) return
-  const internal = parseInternalUrl(avatar)
-  return internal ? `${mediaBase}${internal.platform}/${internal.selfId}/${internal.path}${internal.search}` : sanitizeExternalUrl(avatar)
+  return resolveMedia(avatar, mediaBase)
 }
 
 async function openConversation(contact: Contact) {
-  if (opening.value) return
+  if (opening.value || !chatPage.value) return
   selectedKey.value = contact.key
   const source = sources.get(contact.login.sn)
   opening.value = true
   openError.value = ''
   try {
-    const result = await rpc.call('user.channel.create', {
+    const call = rpc.call('user.channel.create', {
       login: { sn: contact.login.sn }, body: { user_id: contact.user.id },
     })
+    openingCall = call
+    const result = await call
     if (disposed || selected.value?.key !== contact.key || sources.get(contact.login.sn) !== source) return
-    navigate('/', { conversationId: result.conversation_id })
+    if (!chatPage.value) {
+      openError.value = 'The chat page is no longer available.'
+      return
+    }
+    navigate(chatPage.value.path, { conversationId: result.conversation_id })
   } catch (cause) {
     if (!disposed && selected.value?.key === contact.key && sources.get(contact.login.sn) === source)
       openError.value = cause instanceof Error ? cause.message : String(cause)
   } finally {
+    openingCall = undefined
     if (!disposed) opening.value = false
   }
 }
 
 watch(logins, next => acceptLogins(next ?? []), { immediate: true, flush: 'sync' })
-onScopeDispose(() => { disposed = true })
+onScopeDispose(() => {
+  disposed = true
+  openingCall?.cancel()
+  for (const source of sources.values()) source.cancel?.()
+})
 </script>
 
 <template>
@@ -174,9 +213,15 @@ onScopeDispose(() => { disposed = true })
           </span>
           <strong class="contact-name">{{ contact.name }}</strong>
         </button>
-        <p v-if="loginError" class="list-message fluent-alert" role="alert">Could not load connections. {{ loginError }}</p>
+        <div v-if="loginError" class="list-message">
+          <p class="fluent-alert" role="alert">Could not load connections. {{ loginError }}</p>
+          <button type="button" class="fluent-button" @click="query = { watch: true }">Retry connections</button>
+        </div>
         <p v-else-if="!logins" class="list-message fluent-caption" role="status">Loading connections…</p>
-        <p v-for="failure in loadErrors" :key="failure.sn" class="list-message fluent-alert" role="alert">Could not load contacts for {{ failure.label }}. {{ failure.error }}</p>
+        <div v-for="failure in loadErrors" :key="failure.sn" class="list-message">
+          <p class="fluent-alert" role="alert">Could not load contacts for {{ failure.label }}. {{ failure.error }}</p>
+          <button type="button" class="fluent-button" @click="retryFriends(failure.sn)">Retry contacts</button>
+        </div>
         <p v-if="loading" class="list-message fluent-caption" role="status">Loading contacts…</p>
         <p v-else-if="logins && !contacts.length && !loadErrors.length" class="list-message fluent-caption" role="status">
           {{ search.trim() || adapter !== null ? 'No matching contacts.' : 'No contacts available from online connections.' }}
@@ -194,9 +239,10 @@ onScopeDispose(() => { disposed = true })
           <PlatformBadge :platform="selected.login.platform ?? ''" />
         </span>
         <h2>{{ selected.name }}</h2>
-        <button type="button" class="fluent-button fluent-button--brand message-button" :disabled="opening" @click="openConversation(selected)">
+        <button type="button" class="fluent-button fluent-button--brand message-button" :disabled="opening || !chatPage" @click="openConversation(selected)">
           {{ opening ? 'Opening…' : 'Send message' }}
         </button>
+        <p v-if="!chatPage" class="fluent-caption open-error">The chat page is not available.</p>
         <p v-if="openError" class="fluent-alert open-error" role="alert">{{ openError }}</p>
       </article>
       <p v-else class="fluent-caption workspace-empty" role="status">

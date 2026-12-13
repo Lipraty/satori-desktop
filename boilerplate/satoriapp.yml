@@ -1,0 +1,61 @@
+- id: http
+  name: '@cordisjs/http'
+- id: satori
+  name: '@satorijs/core'
+  inject: ['std:http']
+- id: database
+  name: '@cordisjs/database'
+- id: sqlite
+  name: '@cordisjs/database-sqlite'
+  config:
+    path: im.sqlite
+- id: im
+  name: '@satoriapp/im'
+- id: im-storage
+  name: '@satoriapp/im-storage'
+
+- id: adapter-satori
+  name: '@satorijs/adapter-satori'
+  disabled: true
+- id: adapter-crossgram-qqnt
+  name: '@satoriapp/adapter-crossgram-qqnt'
+  disabled: true
+- id: remote
+  name: '@satoriapp/adapter-sap'
+  disabled: true
+
+- id: rpc
+  name: '@satoriapp/rpc'
+- id: electron
+  name: '@satoriapp/electron'
+  disabled: !!js '!process.versions.electron'
+- id: ipc
+  name: '@satoriapp/rpc-ipc'
+  disabled: !!js '!process.versions.electron'
+- id: rpc-http
+  name: '@satoriapp/rpc-http'
+  disabled: true
+- id: ui
+  name: '@satoriapp/ui/server'
+  config:
+    http: false
+- id: chat
+  name: '@satoriapp/chat'
+- id: qqnt-login
+  name: '@satoriapp/adapter-crossgram-qqnt/login'
+
+- id: listener
+  name: '@cordisjs/server'
+  disabled: !!js '!!process.versions.electron'
+  config:
+    host: 127.0.0.1
+    port: 3000
+- id: sp
+  name: '@satorijs/plugin-server'
+  disabled: !!js '!!process.versions.electron'
+  config:
+    path: ''
+    webhooks: []
+- id: sap
+  name: '@satoriapp/sap-server'
+  disabled: true

@@ -27,6 +27,21 @@ export function initialize(schemes: CustomScheme[] = []) {
   return { app, dialog, home, primary }
 }
 
+/** The project must finish disposal even if its last window plugin was removed. */
+export function quitAfter(dispose: () => Promise<void>) {
+  let stopping = false
+  function beforeQuit(event: Electron.Event) {
+    event.preventDefault()
+    if (stopping) return
+    stopping = true
+    void dispose().then(() => {
+      app.off('before-quit', beforeQuit)
+      app.quit()
+    }, () => app.exit(1))
+  }
+  app.on('before-quit', beforeQuit)
+}
+
 /** Report a startup error even if Electron has not emitted ready. */
 export function reportEarlyFailure(title: string, message: string): void {
   dialog.showErrorBox(title, message)

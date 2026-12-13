@@ -1,2 +1,2 @@
 export { createPortRpcClient } from './client.ts'
-export { default, createPortRpcServer } from './server.ts'
+export { default } from './server.ts'

@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { clearInterval, setInterval } from 'node:timers'
 import type {} from '@cordisjs/server'
-import { evaluate, runCall, type Rpc, type RpcInvoker } from '@satoriapp/rpc'
+import { encodeJson, evaluate, RpcError, runCall, type Rpc, type RpcInvoker } from '@satoriapp/rpc'
 import { defineComponent } from 'cordis'
-import { checkJson, MAX_BINARIES, MAX_BINARY_BYTES, MAX_FRAME_BYTES, MAX_METADATA_BYTES, MAX_MULTIPART_BYTES } from './wire.ts'
+import { MAX_BINARIES, MAX_BINARY_BYTES, MAX_FRAME_BYTES, MAX_METADATA_BYTES, MAX_MULTIPART_BYTES } from './wire.ts'
 
 interface RpcRequest {
   route: string
@@ -12,21 +12,11 @@ interface RpcRequest {
 
 interface Peer extends RpcInvoker {
   allowsEvent?(topic: string): boolean
-  mapEvent?(topic: string, payload: unknown): unknown
 }
 
 interface HttpOptions {
   corsOrigin?: string
   peer(request: IncomingMessage): Peer
-}
-
-export class RpcHttpError extends Error {
-  readonly status: number
-
-  constructor(status: number, message: string) {
-    super(message)
-    this.status = status
-  }
 }
 
 export function requestOrigin(request: IncomingMessage) {
@@ -39,13 +29,6 @@ export function sendJson(response: ServerResponse, status: number, body: object)
   const data = JSON.stringify(body)
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
   response.end(data)
-}
-
-function encodeOutput(input: object): string {
-  return JSON.stringify(input, function (key, value: unknown) {
-    checkJson((this as Record<string, unknown>)[key])
-    return value
-  })!
 }
 
 function writeFrame(response: ServerResponse, frame: string): Promise<void> | undefined {
@@ -231,7 +214,7 @@ export function createRpcHttpHandler({ peer, corsOrigin }: HttpOptions) {
         let sent = false
         try {
           for await (const frame of evaluate(connection, input.route, input.payload, controller, error => {
-            if (error instanceof RpcHttpError) status = error.status
+            if (error instanceof RpcError) status = error.status
           })) {
             if (response.destroyed) break
             if (!sent && frame.type === 'error' && status !== undefined) {
@@ -241,7 +224,7 @@ export function createRpcHttpHandler({ peer, corsOrigin }: HttpOptions) {
             let encoded: string
             let invalid = false
             try {
-              encoded = encodeOutput(frame)
+              encoded = encodeJson(frame)!
               if (Buffer.byteLength(encoded) > MAX_FRAME_BYTES) throw new Error('RPC frame is too large.')
             } catch (error) {
               invalid = true
@@ -274,14 +257,14 @@ export function createRpcHttpHandler({ peer, corsOrigin }: HttpOptions) {
       try {
         const data = await runCall(connection, input.route, input.payload, controller)
         if (!response.destroyed) {
-          const json = encodeOutput({ ok: true, data: data ?? null })
+          const json = encodeJson({ ok: true, data: data ?? null })!
           if (Buffer.byteLength(json) > MAX_FRAME_BYTES) throw new Error('RPC result is too large.')
           response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
           response.end(json)
         }
       } catch (error) {
         if (!response.destroyed) {
-          sendJson(response, error instanceof RpcHttpError ? error.status : 500, {
+          sendJson(response, error instanceof RpcError ? error.status : 500, {
             ok: false, error: error instanceof Error ? error.message : 'RPC call failed.',
           })
         }
@@ -300,10 +283,7 @@ export function createRpcHttpHandler({ peer, corsOrigin }: HttpOptions) {
         response.destroy()
         continue
       }
-      const mapped = connection.mapEvent ? connection.mapEvent(topic, payload) : payload
-      response.write(mapped === payload
-        ? frame ??= 'data: ' + JSON.stringify({ topic, payload }) + '\n\n'
-        : 'data: ' + JSON.stringify({ topic, payload: mapped }) + '\n\n')
+      response.write(frame ??= 'data: ' + encodeJson({ topic, payload }) + '\n\n')
     }
   }
 
@@ -329,11 +309,14 @@ interface HttpTransportOptions {
 export default defineComponent({
   name: 'rpc-http',
   inject: ['rpc', 'std:server'],
-  apply(ctx, { corsOrigin, peer }: HttpTransportOptions = {}) {
+  *apply(ctx, { corsOrigin, peer }: HttpTransportOptions = {}) {
     const rpc = ctx.rpc
-    const http = createRpcHttpHandler({ corsOrigin, peer: request => peer ? peer(request, rpc) : rpc })
-    rpc.transport(http.emit)
-    ctx.effect(() => http.close)
+    const guest = { local: false, authenticated: false, crossOrigin: true }
+    const http = createRpcHttpHandler({ corsOrigin, peer: request => peer ? peer(request, rpc) : {
+      invoke: (route, payload, controller) => rpc.invoke(route, payload, controller, guest),
+    } })
+    yield http.close
+    yield rpc.transport(http.emit)
     ctx.std.server.use(async (request, response, next) => {
       const path = request.path
       if (path !== '/rpc' && path !== '/rpc/events') return next()

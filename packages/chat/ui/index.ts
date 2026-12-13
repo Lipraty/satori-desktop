@@ -8,6 +8,6 @@ export default defineComponent({
   name: 'sad:chat-ui',
   inject: ['rpc', 'page'],
   apply(ctx) {
-    ctx.page({ path: '/', title: 'Message', icon: 'Chat', order: 1, layout: 'custom', component: Chat })
+    ctx.page({ id: 'chat', path: '/', title: 'Message', icon: 'Chat', order: 1, layout: 'custom', component: Chat })
   },
 })

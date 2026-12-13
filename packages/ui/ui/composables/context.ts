@@ -4,6 +4,8 @@ import { computed, defineComponent, h, inject, onErrorCaptured, provide, shallow
 export type VueComponent = VueComponentType
 
 export interface PageRegistration {
+  /** Optional navigation target independent of the route chosen by the page. */
+  readonly id?: string
   readonly path: string
   readonly title: string
   readonly icon?: string
@@ -127,12 +129,14 @@ export const ScopedComponent = defineComponent({
     ctx: { type: Object as PropType<Context>, required: true },
     bindings: Object as PropType<Record<string, unknown>>,
   },
-  setup(props, { slots }) {
+  emits: ['failed'],
+  setup(props, { emit, slots }) {
     provideContext(props.ctx)
     const failed = shallowRef(false)
     onErrorCaptured(error => {
       props.ctx.logger.error('UI contribution failed: %o', error)
       failed.value = true
+      emit('failed')
       return false
     })
     return () => failed.value ? null : h(props.component, props.bindings, slots)
@@ -149,16 +153,18 @@ export const SadSlot = defineComponent({
   },
   setup(props, { attrs, slots }) {
     const contributions = useSlotContributions(() => props.name)
+    const failed = shallowRef<symbol>()
     return () => {
       const entries = props.match === undefined
         ? contributions.value
         : contributions.value.filter(entry => entry.id === props.match)
-      if (!entries.length) return slots.default?.()
+      if (!entries.length || (props.single && failed.value === entries[0].key)) return slots.default?.()
       const scoped = (entry: SlotContribution) => h(ScopedComponent, {
         key: entry.key,
         ctx: entry.ctx,
         component: entry.component,
         bindings: attrs,
+        onFailed: props.single ? () => { failed.value = entry.key } : undefined,
       })
       return props.single ? scoped(entries[0]) : entries.map(scoped)
     }

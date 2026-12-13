@@ -1,9 +1,11 @@
-import type {} from '@satoriapp/rpc'
+import { stream } from '@satoriapp/rpc'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { Service, type Context } from 'cordis'
 import { encodeUiAssetPath, readUiEntryAssets, uiAssetContentType, type UiEntryAssets } from './entry-assets.ts'
 import { decodeUiAssetPath, type UiPluginEntry, type UiPluginSnapshot } from '../shared/protocol.ts'
+import { mountElectron } from './electron/index.ts'
+import { mountHttp, type HttpOptions } from './http/index.ts'
 
 export * from '../shared/protocol.ts'
 
@@ -15,7 +17,9 @@ export interface UiEntryRegistration {
   prod: URL
 }
 
-export interface UiConfig {
+export interface UiConfig extends HttpOptions {
+  /** Disable WebUI delivery when sharing a listener with other services. */
+  http?: boolean
   /** Compile and watch explicitly declared development sources instead of serving built artifacts. */
   dev?: boolean
 }
@@ -26,17 +30,17 @@ interface EntryDeclaration {
 }
 
 interface EntrySource {
-  declarations: Set<EntryDeclaration>
+  users: number
   output?: UiEntryAssets
   assets?: Pick<UiPluginEntry, 'src' | 'css'>
   close?: () => Promise<void>
 }
 
 interface UiState {
-  revision: number
   entries: Map<EntryDeclaration, EntrySource>
   sources: Map<string, EntrySource>
   assets: Map<string, { files: UiEntryAssets['files']; sources: number }>
+  watchers: Set<{ crossOrigin: boolean; publish: (snapshot: UiPluginSnapshot) => void }>
 }
 
 declare module 'cordis' {
@@ -48,26 +52,49 @@ declare module 'cordis' {
 export class UI extends Service {
   static inject = ['rpc']
 
-  private readonly dev: boolean
+  private readonly config: UiConfig
   // Cordis binds service methods to the calling context. Keep mutable state on a shared object.
-  private readonly state: UiState = { revision: 0, entries: new Map(), sources: new Map(), assets: new Map() }
-  private readonly publish: () => void
+  private readonly state: UiState = { entries: new Map(), sources: new Map(), assets: new Map(), watchers: new Set() }
 
-  constructor(ctx: Context, { dev = false }: UiConfig = {}) {
+  constructor(ctx: Context, config: UiConfig = {}) {
     super(ctx, 'ui')
-    this.dev = dev
-    const rpc = ctx.rpc
-    rpc.handle('ui.entry.list', this.snapshot)
-    this.publish = () => {
-      this.state.revision++
-      rpc.emit('ui-entries-updated', this.snapshot())
+    this.config = config
+    ctx.rpc.handle('ui.entry.list', (params, signal, peer) =>
+      params?.watch ? this.watch(signal, peer.crossOrigin) : this.snapshot(peer.crossOrigin))
+  }
+
+  async [Service.init]() {
+    if (process.versions.electron) {
+      await this.ctx.inject([
+        'rpc', 'rpcIpc', 'electron:app', 'electron:windows', 'electron:ipc',
+        'electron:dialog', 'electron:protocol', 'electron:shell',
+      ], scope => mountElectron(scope, this))
+    } else if (this.config.http !== false) {
+      await this.ctx.inject(['std:server', 'rpc'], scope => mountHttp(scope, this, this.config))
     }
   }
 
-  private readonly snapshot = (): UiPluginSnapshot => ({
-    revision: this.state.revision,
-    entries: Array.from(this.state.entries, ([entry, source]) => ({ ...entry, ...source.assets })),
+  private readonly snapshot = (crossOrigin = false): UiPluginSnapshot => ({
+    entries: Array.from(this.state.entries, ([entry, source]) =>
+      crossOrigin ? { ...entry } : { ...entry, ...source.assets }),
   })
+
+  private readonly publish = () => {
+    let local: UiPluginSnapshot | undefined
+    let remote: UiPluginSnapshot | undefined
+    for (const { crossOrigin, publish } of this.state.watchers)
+      publish(crossOrigin ? (remote ??= this.snapshot(true)) : (local ??= this.snapshot()))
+  }
+
+  private async *watch(signal: AbortSignal, crossOrigin: boolean): AsyncGenerator<UiPluginSnapshot, UiPluginSnapshot> {
+    yield* stream<UiPluginSnapshot>(signal, publish => {
+      const watcher = { crossOrigin, publish }
+      this.state.watchers.add(watcher)
+      publish(this.snapshot(crossOrigin))
+      return () => { this.state.watchers.delete(watcher) }
+    })
+    return this.snapshot(crossOrigin)
+  }
 
   private updateSource(source: EntrySource, output?: UiEntryAssets) {
     const previous = source.output
@@ -94,18 +121,17 @@ export class UI extends Service {
 
   entry({ name, dev, prod }: UiEntryRegistration): () => void {
     const { state, publish } = this
-    const url = this.dev ? dev : prod
+    const url = this.config.dev ? dev : prod
     const href = url.href
     const logger = this.ctx.logger
     const report = (error: unknown) => logger.error('Failed to prepare UI entry %s: %o', name, error)
-    let changed = false
     const dispose = this.ctx.effect(() => {
       let source = state.sources.get(href)
       if (!source) {
-        const created: EntrySource = { declarations: new Set() }
+        const created: EntrySource = { users: 0 }
         source = created
         state.sources.set(href, source)
-        if (this.dev) {
+        if (this.config.dev) {
           const abort = new AbortController()
           const watching = import('../build/dev.ts').then(({ watchUiEntry }) => watchUiEntry(url, abort.signal, (output) => {
             if (abort.signal.aborted || created.output?.version === output.version) return
@@ -122,13 +148,11 @@ export class UI extends Service {
       }
       const owned = source
       const entry = { id: randomUUID(), name }
-      source.declarations.add(entry)
+      source.users++
       state.entries.set(entry, source)
-      changed = true
       return () => {
         state.entries.delete(entry)
-        owned.declarations.delete(entry)
-        if (owned.declarations.size) {
+        if (--owned.users) {
           publish()
           return
         }
@@ -138,7 +162,7 @@ export class UI extends Service {
         return owned.close?.()
       }
     })
-    if (changed) publish()
+    publish()
     return dispose
   }
 

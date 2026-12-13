@@ -33,15 +33,11 @@ function collectIds(entries: readonly ConfigDeclaration[], ids: Set<string>) {
   }
 }
 
-function freshId(ids: ReadonlySet<string>) {
-  let id: string
-  do id = randomUUID(); while (ids.has(id))
-  return id
-}
-
-async function packageGroup(imports: PluginImports, entry: ConfigDeclaration, ids: Set<string>): Promise<ConfigDeclaration> {
+export async function addPackageGroup(imports: PluginImports, entry: ConfigDeclaration, entries: readonly ConfigDeclaration[]) {
+  const ids = new Set<string>()
+  collectIds(entries, ids)
   const { name } = entry
-  const id = entry.id ?? freshId(ids)
+  const id = entry.id ?? randomUUID()
   ids.add(id)
   const initial = await imports.groupInitial(name)
 
@@ -50,52 +46,18 @@ async function packageGroup(imports: PluginImports, entry: ConfigDeclaration, id
     const result: ConfigDeclaration[] = []
     for (const entry of source) {
       const preferred = `${parent}:${entry.id}`
-      const id = ids.has(preferred) ? freshId(ids) : preferred
-      ids.add(id)
+      const memberId = ids.has(preferred) ? randomUUID() : preferred
+      ids.add(memberId)
       const children = nested(entry)
       if (entry.name === groupName) {
         if (!children) throw new Error('Expected a native Group with a raw member array.')
-        result.push({ ...entry, id, config: { __rawValue: await members(children, id) } })
+        result.push({ ...entry, id: memberId, config: { __rawValue: await members(children, memberId) } })
       } else {
-        result.push({ ...entry, id, from: name })
+        result.push({ ...entry, id: memberId, from: name })
       }
     }
     return result
   }
 
   return { ...entry, id, name: groupName, package: name, config: { __rawValue: await members(initial, id) } }
-}
-
-export async function addPackageGroup(imports: PluginImports, entry: ConfigDeclaration, entries: readonly ConfigDeclaration[]) {
-  const ids = new Set<string>()
-  collectIds(entries, ids)
-  return packageGroup(imports, entry, ids)
-}
-
-/** Promote only unexpanded package declarations; a saved native Group (including []) is authoritative. */
-export async function initializeGroups(entries: ConfigDeclaration[], imports: PluginImports): Promise<ConfigDeclaration[]> {
-  const ids = new Set<string>()
-  collectIds(entries, ids)
-
-  async function visit(entries: ConfigDeclaration[]): Promise<ConfigDeclaration[]> {
-    let result = entries
-    for (const [index, entry] of entries.entries()) {
-      const children = nested(entry)
-      let next = entry
-      if (children) {
-        const expanded = await visit(children)
-        if (expanded !== children) next = { ...entry, config: { __rawValue: expanded } }
-      } else if (!entry.from && entry.name !== groupName && (await imports.describe(entry.name))?.group) {
-        if (entry.config != null) throw new Error('Package group declarations cannot override their initial members.')
-        next = await packageGroup(imports, entry, ids)
-      }
-      if (next !== entry) {
-        if (result === entries) result = entries.slice()
-        result[index] = next
-      }
-    }
-    return result
-  }
-
-  return visit(entries)
 }

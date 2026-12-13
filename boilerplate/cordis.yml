@@ -1,0 +1,4 @@
+- id: satoriapp
+  name: '@satoriapp/config'
+  config:
+    path: ./satoriapp.yml

@@ -5,9 +5,23 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./media": "./src/media.ts",
     "./media-node": "./src/media-node.ts"
   },
   "dependencies": {
     "@satorijs/protocol": "^2.0.0-alpha.0"
+  },
+  "peerDependencies": {
+    "cordis": "4.0.0-rc.15"
+  },
+  "peerDependenciesMeta": {
+    "cordis": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@cordisjs/http": "^2.0.0-rc.1",
+    "@satorijs/core": "^5.0.0-alpha.0",
+    "cordis": "4.0.0-rc.15"
   }
 }

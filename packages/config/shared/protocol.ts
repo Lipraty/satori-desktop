@@ -1,6 +1,14 @@
 import type {} from '@satoriapp/rpc'
 import type {} from 'schemastery'
 
+export interface NetworkLogin {
+  readonly adapter_id?: string
+  readonly sn: number
+  readonly platform: string
+  readonly status: number
+  readonly user?: { readonly id: string, readonly name?: string }
+}
+
 declare module '@satoriapp/rpc' {
   interface RpcRoutes {
     'config.snapshot': (params?: { watch?: boolean }) => Promise<ConfigTreeSnapshot>
@@ -8,6 +16,13 @@ declare module '@satoriapp/rpc' {
     'config.update': (params: ConfigUpdateParams) => Promise<ConfigMutationResult>
     'config.remove': (params: { id: string }) => Promise<ConfigMutationResult>
     'config.reload': (params: { id: string }) => Promise<ConfigMutationResult>
+    'adapter.logins': (params?: { watch?: boolean }) => Promise<NetworkLogin[]>
+    'network.snapshot': (params?: { watch?: boolean }) => Promise<ConfigTreeSnapshot>
+    'network.update': (params: Pick<ConfigUpdateParams, 'id' | 'disabled' | 'config'>) => Promise<ConfigMutationResult>
+    'network.create': (params: { id: string }) => Promise<ConfigMutationResult>
+    'network.remove': (params: { id: string }) => Promise<ConfigMutationResult>
+    'network.qr': (params: { id: string, sn: number }) => Promise<{ dataUrl: string }>
+    'network.qr.refresh': (params: { id: string, sn: number }) => Promise<void>
   }
 }
 
@@ -23,7 +38,6 @@ export interface CatalogPlugin {
   readonly label?: string
   readonly adapter?: boolean
   readonly isGroup: boolean
-  readonly inject: readonly string[]
   readonly provides: readonly string[]
 }
 
@@ -50,6 +64,7 @@ export interface ConfigTreeEntry {
   readonly adapter?: boolean
   readonly isGroup: boolean
   readonly disabled: boolean
+  readonly conditional?: boolean
   readonly state: ConfigEntryState
   readonly error?: string
   readonly inject: {
@@ -85,13 +100,12 @@ export interface ConfigUpdateParams {
   intercept?: Record<string, unknown>
 }
 
-export type ConfigMutationResult = {
-  readonly ok: true
-  readonly snapshot: ConfigTreeSnapshot
-} | {
+export interface ConfigFailure {
   readonly ok: false
   readonly error: { readonly kind: 'field' | 'save' | 'entry', readonly message: string, readonly path?: readonly string[] }
 }
+
+export type ConfigMutationResult = { readonly ok: true } | ConfigFailure
 
 // An omitted or blank secret keeps its existing value. Null explicitly clears it.
 type MaskedSecret = { readonly $secret: 'keep', readonly index?: number }

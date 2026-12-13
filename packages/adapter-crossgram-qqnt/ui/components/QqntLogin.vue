@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { NetworkLogin } from '@satoriapp/network'
+import type { NetworkLogin } from '@satoriapp/config'
 import { useContext } from '@satoriapp/ui'
 import { computed, nextTick, onScopeDispose, reactive, watch } from 'vue'
 import type {} from '../../shared/protocol.ts'

@@ -1,7 +1,8 @@
 import { join, resolve } from 'node:path'
-import { DESKTOP_SCHEMES } from '@satoriapp/desktop/schemes'
-import { initialize, reportEarlyFailure } from '@satoriapp/electron/early'
-import { createProject, lastBackup, migrateProject, projectStatus, recoverProject, repairProject, restoreProject, startProject, updatePackage } from './home.mjs'
+import { DESKTOP_SCHEMES } from '@satoriapp/ui/schemes'
+import { initialize, quitAfter, reportEarlyFailure } from '@satoriapp/electron/early'
+import { createProject, lastBackup, migrateProject, projectStatus, recoverProject, repairProject, restoreProject, updatePackage } from './home.mjs'
+import { startProject } from './start.mjs'
 
 // Scheme privileges are registered synchronously during Electron's early phase.
 try {
@@ -21,8 +22,10 @@ function relaunch(app) {
 async function launch(host) {
   const { app, home } = host
   if (!app.isPackaged) {
-    await startProject(resolve(app.getAppPath(), '../boilerplate'), home)
-    return
+    const project = resolve(app.getAppPath(), '../boilerplate')
+    const { prepareDevelopment } = await import('../build/develop.mjs')
+    await prepareDevelopment(project, home)
+    return startProject(home, project, quitAfter)
   }
   const command = app.commandLine
   const bundle = join(process.resourcesPath, 'project-bundle')
@@ -59,7 +62,7 @@ async function launch(host) {
     relaunch(app)
     return
   }
-  await startProject(home, home)
+  return startProject(home, home, quitAfter)
 }
 
 async function showRecovery(host, error) {

@@ -1,6 +1,6 @@
-import { isRpcFrame, startCall, type RpcFrame, type RpcTransport } from '@satoriapp/rpc'
+import { encodeInput, isRpcFrame, type RpcFrame, type RpcTransport } from '@satoriapp/rpc'
 import type { Context } from 'cordis'
-import { checkJson, isLoopbackHost, MAX_BINARIES, MAX_BINARY_BYTES, MAX_FRAME_BYTES, MAX_METADATA_BYTES } from './wire.ts'
+import { isLoopbackHost, MAX_BINARIES, MAX_BINARY_BYTES, MAX_FRAME_BYTES, MAX_METADATA_BYTES } from './wire.ts'
 
 export function normalizeRemoteUrl(input: string, token?: string): string {
   const value = input.trim()
@@ -17,28 +17,10 @@ export function normalizeRemoteUrl(input: string, token?: string): string {
 }
 
 function encode(route: string, payload: unknown) {
-  const parents = new WeakMap<object, { owner: object, key: string }>()
-  const binaries: { path: string[], data: ArrayBuffer }[] = []
-  let size = 0
-  const json = JSON.stringify({ route, payload }, function (key, value: unknown) {
-    const parent = parents.get(this)
-    const original = this[key]
-    if (!(original instanceof ArrayBuffer)) checkJson(original)
-    if (value === null || typeof value !== 'object') return value
-    if (value instanceof ArrayBuffer) {
-      size += value.byteLength
-      if (binaries.length === MAX_BINARIES || size > MAX_BINARY_BYTES)
-        throw new Error('RPC request body is too large.')
-      const path = [key]
-      for (let next = parent; next; next = parents.get(next.owner)) path.push(next.key)
-      path.reverse()
-      binaries.push({ path, data: value })
-      return null
-    }
-    if (key || parent) parents.set(value, { owner: this, key })
-    return value
-  })
+  const { json, binaries } = encodeInput(route, payload)
   if (!binaries.length) return json
+  if (binaries.length > MAX_BINARIES || binaries.reduce((size, { data }) => size + data.byteLength, 0) > MAX_BINARY_BYTES)
+    throw new Error('RPC request body is too large.')
   const form = new FormData()
   form.append('rpc', json)
   form.append('binaries', JSON.stringify(binaries.map(({ path }) => path)))
@@ -145,7 +127,7 @@ function waitFor<T>(input: PromiseLike<T>, signal: AbortSignal): Promise<T> {
   return promise
 }
 
-export function createHttpTransport(ctx: Context, baseUrl = '', token?: string) {
+export function createHttpTransport(ctx: Context, baseUrl = '', token?: string): RpcTransport & { ready: Promise<void> } {
   const base = baseUrl === '' ? '' : normalizeRemoteUrl(baseUrl, token)
   if (token && !base) normalizeRemoteUrl(location.origin, token)
   const events = new EventSource(`${base}/rpc/events`)
@@ -155,7 +137,6 @@ export function createHttpTransport(ctx: Context, baseUrl = '', token?: string) 
   const listeners = new Map<string, Set<{ listener: (payload: unknown) => void }>>()
   const disconnectListeners = new Set<() => void>()
   const reconnectListeners = new Set<() => void>()
-  const activeCalls = new Set<() => void>()
   let state: 'initial' | 'connected' | 'disconnected' = 'initial'
   const timeout = setTimeout(onInitialError, 10_000)
   // The transport may be disposed before anyone awaits its readiness.
@@ -171,13 +152,15 @@ export function createHttpTransport(ctx: Context, baseUrl = '', token?: string) 
     clearTimeout(timeout)
     events.close()
     const error = new Error('RPC transport closed.')
-    for (const fail of activeCalls) fail()
     abort.abort(error)
     reject(error)
   })
 
   events.addEventListener('error', () => {
-    if (state === 'initial') return onInitialError()
+    if (state === 'initial') {
+      if (events.readyState !== undefined && events.readyState === EventSource.CLOSED) onInitialError()
+      return
+    }
     if (state !== 'connected') return
     state = 'disconnected'
     for (const listener of disconnectListeners) listener()
@@ -200,11 +183,12 @@ export function createHttpTransport(ctx: Context, baseUrl = '', token?: string) 
     const subscribers = listeners.get(message.topic)
     if (!subscribers) return
     for (const { listener } of subscribers) {
-      try { listener(payload) } catch { ctx.logger.error('An RPC event listener failed.') }
+      try { listener(payload && typeof payload === 'object' ? structuredClone(payload) : payload) }
+      catch { ctx.logger.error('An RPC event listener failed.') }
     }
   }, { signal })
 
-  const transport: RpcTransport & { ready: Promise<void> } = {
+  return {
     ready,
     start(route, payload, receive, fail) {
       signal.throwIfAborted()
@@ -225,7 +209,7 @@ export function createHttpTransport(ctx: Context, baseUrl = '', token?: string) 
       let terminal = false
       const forget = () => {
         active = false
-        activeCalls.delete(onDispose)
+        signal.removeEventListener('abort', onDispose)
       }
       const failCall = (error: unknown) => {
         if (!active) return
@@ -234,7 +218,7 @@ export function createHttpTransport(ctx: Context, baseUrl = '', token?: string) 
         fail(error instanceof Error ? error : new Error(String(error)))
       }
       const onDispose = () => failCall(new Error('RPC transport closed.'))
-      activeCalls.add(onDispose)
+      signal.addEventListener('abort', onDispose, { once: true })
 
       void (async () => {
         await waitFor(ready, controller.signal)
@@ -290,9 +274,4 @@ export function createHttpTransport(ctx: Context, baseUrl = '', token?: string) 
       return () => { reconnectListeners.delete(listener) }
     },
   }
-  return Object.assign(transport, {
-    call<T = unknown>(route: string, payload?: unknown) {
-      return startCall<T>(transport, route, payload)
-    },
-  })
 }

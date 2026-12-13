@@ -79,15 +79,23 @@ export async function buildWeb(output = join(root, 'dist/web')): Promise<void> {
 if (import.meta.main) {
   const packages = new URL('../../', import.meta.url)
   const entries = {
-    ui: { shell: 'ui/shell.ts' },
     chat: { index: 'ui/index.ts', person: 'ui/person.ts' },
-    'adapter-crossgram-qqnt': { index: 'ui/index.ts' },
-    network: { index: 'ui/index.ts' },
-    settings: { index: 'ui/index.ts' },
-    desktop: { index: 'ui/index.ts' },
+    'adapter-crossgram-qqnt': { index: 'ui/index.ts', login: 'ui/login.ts' },
+    config: { network: 'ui/network/index.ts', settings: 'ui/settings/index.ts' },
   } satisfies Record<string, Record<string, string>>
   await Promise.all(Object.entries(entries).map(([name, entries]) => buildUiEntries({
     root: fileURLToPath(new URL(`${name}/`, packages)), entries,
   })))
+  await build({
+    configFile: false,
+    root,
+    publicDir: false,
+    logLevel: 'warn',
+    build: {
+      target: 'node24',
+      lib: { entry: join(root, 'src/electron/preload.ts'), formats: ['cjs'], fileName: () => 'preload.cjs' },
+      rolldownOptions: { external: ['electron'] },
+    },
+  })
   await buildWeb()
 }

@@ -118,3 +118,4 @@ CLAUDE.md
 *.sqlite-wal
 *.sqlite-shm
 boilerplate/media/
+boilerplate/im/assets/

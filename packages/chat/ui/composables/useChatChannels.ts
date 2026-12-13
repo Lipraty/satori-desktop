@@ -1,23 +1,42 @@
 import { useRpc } from '@satoriapp/ui'
-import { computed, ref, watch } from 'vue'
-import type { ChannelSummary } from '../../shared/protocol.ts'
+import { computed, ref, shallowRef, watch } from 'vue'
+import type { ChannelSummary, ConnectionStatus } from '../../shared/protocol.ts'
 import type { ChatSessionContext } from './useChatSession.ts'
 
 const emptyChannels: readonly ChannelSummary[] = []
 
 export function useChatChannels({ rpc, actionError, isDisposed }: ChatSessionContext) {
   const { value: list, status: listStatus, error: listError } = useRpc(() => rpc.call('conversation.list', { watch: true }))
-  const { value: imStatus, error: statusError } = useRpc(() => rpc.call('im.status', { watch: true }))
-  const connection = computed(() => imStatus.value?.connection)
+  const query = shallowRef({ watch: true })
+  const { value: logins, status: loginStatus, error: loginFailure } = useRpc(() => rpc.call('login.list', query.value))
+  const accountError = computed(() => {
+    const cause = loginFailure.value
+    if (cause !== undefined) return cause instanceof Error ? cause.message : String(cause)
+    return loginStatus.value === 'cancelled' ? 'Host connection lost.' : ''
+  })
+  const connection = computed(() => {
+    if (!logins.value || !list.value) return
+    const login = logins.value.find(item => item.status === 1)
+      ?? logins.value.find(item => item.status === 2 || item.status === 4) ?? logins.value[0]
+    let status: ConnectionStatus = list.value.length ? 'offline' : 'unconfigured'
+    if (login?.status === 1) status = 'ready'
+    else if (login?.status === 2 || login?.status === 4) status = 'connecting'
+    else if (login) status = 'offline'
+    const account = login?.platform && login.user
+      ? { id: login.user.id, name: login.user.name || login.user.id, platform: login.platform } : undefined
+    return { status, ...(account && { account }) }
+  })
   const channels = computed(() => list.value ?? emptyChannels)
   const selectedId = ref<string>()
   const selected = computed(() => channels.value.find(channel => channel.conversation_id === selectedId.value))
   const channelError = computed(() => {
-    const cause = listError.value ?? statusError.value
+    const cause = listError.value ?? loginFailure.value
     return cause instanceof Error ? cause.message : cause === undefined ? '' : String(cause)
   })
-  const currentStatus = computed(() => listStatus.value === 'cancelled' || listStatus.value === 'failed' || channelError.value ? 'offline' :
-    selected.value?.status ?? connection.value?.status ?? 'connecting')
+  const currentStatus = computed<ConnectionStatus>(() =>
+    listStatus.value === 'cancelled' || listStatus.value === 'failed' ||
+    loginStatus.value === 'cancelled' || loginStatus.value === 'failed' || channelError.value ? 'offline' :
+      selected.value?.status ?? connection.value?.status ?? 'connecting')
   const pinning = ref(new Set<string>())
   let requested: string | undefined
 
@@ -50,5 +69,6 @@ export function useChatChannels({ rpc, actionError, isDisposed }: ChatSessionCon
     }
   }
 
-  return { connection, channels, selectedId, selected, currentStatus, channelError, pinning, pinChannel, selectChannel }
+  return { connection, channels, selectedId, selected, currentStatus, channelError, pinning, pinChannel, selectChannel,
+    logins, accountError, retryAccounts: () => { query.value = { watch: true } } }
 }

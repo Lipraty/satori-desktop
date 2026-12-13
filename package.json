@@ -11,10 +11,12 @@
   "workspaces": [
     "boilerplate",
     "launcher",
-    "packages/*",
-    "fixtures/*"
+    "packages/*"
   ],
   "resolutions": {
+    "cordis@npm:4.0.0-rc.15": "patch:cordis@npm%3A4.0.0-rc.15#~/.yarn/patches/cordis-cli-dispose.patch",
+    "@cordisjs/spec": "patch:@cordisjs/spec@npm%3A1.0.0-rc.0#~/.yarn/patches/cordisjs-spec-scope.patch",
+    "@cordisjs/include": "patch:@cordisjs/include@npm%3A2.0.0-rc.2#~/.yarn/patches/cordisjs-include-draft.patch",
     "@cordisjs/element": "patch:@cordisjs/element@npm%3A0.3.0#~/.yarn/patches/cordisjs-element-csp.patch",
     "@cordisjs/muon": "patch:@cordisjs/muon@npm%3A0.2.2#~/.yarn/patches/cordisjs-muon-observer.patch",
     "@satorijs/protocol@npm:^2.0.0-alpha.0": "portal:../satori/packages/protocol",
@@ -28,16 +30,12 @@
   },
   "scripts": {
     "dev": "yarn build:web && yarn workspace @satoriapp/launcher dev",
-    "dev:server": "yarn build:web && node boilerplate/index.js --dev",
-    "build:web": "node packages/ui/build/index.ts && node packages/desktop/build/index.ts",
-    "build:bundle": "yarn build:web && node launcher/build/bundle.mjs --project boilerplate --output launcher/out/bundle",
+    "dev:server": "yarn build:web && node launcher/build/develop.mjs",
+    "build:web": "node packages/ui/build/index.ts",
+    "build:bundle": "yarn build:web && node launcher/build/bundle.mjs --output launcher/out/bundle",
     "check": "vue-tsc --noEmit",
-    "test": "yarn build:web && node --test 'packages/*/test/*.test.mjs' 'packages/*/test/*.test.ts' 'boilerplate/test/*.test.mjs' 'launcher/test/*.test.mjs'",
-    "test:e2e": "yarn build:web && node --test boilerplate/test/web-ui.e2e.mjs",
     "package": "yarn build:web && yarn workspace @satoriapp/launcher package",
-    "make": "yarn build:web && yarn workspace @satoriapp/launcher make",
-    "dev:sp": "yarn workspace @satoriapp/fixture-koishi-sp start",
-    "test:sp": "yarn workspace @satoriapp/fixture-koishi-sp test"
+    "make": "yarn build:web && yarn workspace @satoriapp/launcher make"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

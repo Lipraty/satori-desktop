@@ -1,4 +1,4 @@
-import { isRpcFrame, startCall, type RpcCall, type RpcFrame, type RpcTransport } from '@satoriapp/rpc'
+import { copyInput, isRpcFrame, type RpcFrame, type RpcTransport } from '@satoriapp/rpc'
 import { isMessage, listen, type Listener, type RpcPort } from './port.ts'
 
 interface Request {
@@ -20,8 +20,7 @@ function asError(error: unknown): Error {
 
 export function createPortRpcClient(): RpcTransport & {
   attach(port: RpcPort): void
-  close(): void
-  call(route: string, payload?: unknown): RpcCall<unknown>
+  close(error?: unknown): void
 } & Required<Pick<RpcTransport, 'onDisconnect'>> {
   const pending = new Map<number, PendingCall>()
   const listeners = new Map<string, Set<Listener>>()
@@ -76,7 +75,10 @@ export function createPortRpcClient(): RpcTransport & {
       try {
         const subscribers = listeners.get(message.topic)
         if (subscribers) for (const listener of subscribers) {
-          try { listener(message.payload) } catch { console.error('An RPC event listener failed.') }
+          try {
+            const payload = message.payload
+            listener(payload && typeof payload === 'object' ? structuredClone(payload) : payload)
+          } catch { console.error('An RPC event listener failed.') }
         }
       } finally {
         sendControl({ type: 'received' })
@@ -117,7 +119,7 @@ export function createPortRpcClient(): RpcTransport & {
       sendControl({ type: 'pull', id })
   }
 
-  const transport = {
+  return {
     attach(attached: RpcPort): void {
       if (port || disconnected) {
         attached.close()
@@ -140,8 +142,8 @@ export function createPortRpcClient(): RpcTransport & {
         }
       }
     },
-    close(): void {
-      disconnect(new Error('RPC message port closed.'))
+    close(error?: unknown): void {
+      disconnect(error === undefined ? new Error('RPC message port closed.') : asError(error))
     },
     onDisconnect(listener: () => void): () => void {
       if (disconnected) {
@@ -157,27 +159,23 @@ export function createPortRpcClient(): RpcTransport & {
         fail(disconnected)
         return () => {}
       }
-      const request: Request = { type: 'start', id: nextId++, route, payload }
+      let input: unknown
+      try {
+        // postMessage copies immediately; a queued request must also fix its binary input.
+        input = copyInput(payload, !port)
+      } catch (error) {
+        fail(asError(error))
+        return () => {}
+      }
+      const request: Request = { type: 'start', id: nextId++, route, payload: input }
       const call: PendingCall = { receive, fail }
       pending.set(request.id, call)
-      if (port) {
-        sendRequest(port, request, call)
-      } else {
-        try {
-          request.payload = structuredClone(payload)
-          call.queued = request
-        } catch (error) {
-          pending.delete(request.id)
-          call.fail(asError(error))
-        }
-      }
+      if (port) sendRequest(port, request, call)
+      else call.queued = request
       return () => {
         if (!pending.delete(request.id)) return
         if (!call.queued) sendControl({ type: 'cancel', id: request.id })
       }
-    },
-    call(route: string, payload?: unknown): RpcCall<unknown> {
-      return startCall(transport, route, payload)
     },
     subscribe(topic: string, listener: Listener): () => void {
       if (disconnected) return () => {}
@@ -191,5 +189,4 @@ export function createPortRpcClient(): RpcTransport & {
       }
     },
   }
-  return transport
 }

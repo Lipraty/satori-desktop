@@ -1,6 +1,5 @@
-import type {} from '@satoriapp/im'
 import { stream } from '@satoriapp/rpc'
-import { SapError, transformKey, type Channel, type Friend, type ImMessage, type Login, type User, type Wire } from '@satoriapp/protocol'
+import { SapError, type Friend, type ImMessage, type Login, type User } from '@satoriapp/protocol'
 import type { Context } from 'cordis'
 import type { ChatMessage, ChatUser, PersonFriend, PersonLogin } from '../shared/protocol.ts'
 
@@ -58,15 +57,15 @@ export function initialSnapshot(ctx: Context, load: () => Promise<void>) {
 
 // Subscribe before taking the initial snapshot. Changes observed while it is in
 // flight win over the corresponding snapshot entries, including removals.
-export function observeLogins(ctx: Context, publish: (logins: Login[]) => void) {
-  const current = new Map<number, Login>()
+export function observeLogins(ctx: Context, publish: (logins: PersonLogin[]) => void) {
+  const current = new Map<number, PersonLogin>()
   const touched = new Set<number>()
   let loading = true
   let stopped = false
   function changed(login: Login, removed = false) {
     if (loading) touched.add(login.sn)
     if (removed) current.delete(login.sn)
-    else current.set(login.sn, login)
+    else current.set(login.sn, projectLogin(login))
     publish([...current.values()])
   }
   ctx.on('im/login-added', ({ login }) => changed(login))
@@ -76,7 +75,7 @@ export function observeLogins(ctx: Context, publish: (logins: Login[]) => void) 
   return initialSnapshot(ctx, async () => {
     const logins = await ctx.im.getLoginList()
     if (stopped) return
-    for (const login of logins) if (!touched.has(login.sn)) current.set(login.sn, login)
+    for (const login of logins) if (!touched.has(login.sn)) current.set(login.sn, projectLogin(login))
     loading = false
     touched.clear()
     publish([...current.values()])
@@ -110,15 +109,21 @@ export function projection<T>(current: () => T) {
   }
 }
 
+export function selectLogin(ctx: Context, sn: number) {
+  const login = ctx.im.account.logins.find(item => item.sn === sn)
+  if (!login) throw new SapError('unknown_login')
+  return login
+}
+
 export async function openDirect(ctx: Context, { login, body }: {
   login: { sn: number }, body: { user_id: string, guild_id?: string }
 }) {
-  const identity = (await ctx.im.getLoginList()).find(item => item.sn === login.sn)
-  if (!identity?.platform || !identity.user) throw new Error('Unknown login.')
-  const channel = await ctx.im.as(identity).createDirectChannel(body.user_id, body.guild_id)
+  const identity = selectLogin(ctx, login.sn)
+  const channel = await identity.createDirectChannel(body.user_id, body.guild_id)
   const { id, type, name, parentId, position } = channel
-  const result: Wire<Channel> = transformKey({ id, type, ...(name !== undefined && { name }),
-    ...(parentId !== undefined && { parentId }), ...(position !== undefined && { position }) } satisfies Channel,
-    key => key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`))
-  return { body: result, conversation_id: conversationId(identity.platform, identity.user.id, channel.id) }
+  return {
+    body: { id, type, ...(name !== undefined && { name }),
+      ...(parentId !== undefined && { parent_id: parentId }), ...(position !== undefined && { position }) },
+    conversation_id: conversationId(identity.platform, identity.user.id, id),
+  }
 }

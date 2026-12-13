@@ -1,0 +1,35 @@
+diff --git a/lib/index.js b/lib/index.js
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -405,6 +405,7 @@
+       try {
+         const [exports] = await Promise.all([
+-          importModule(name, spec["_baseUrl"], spec["_getStack"]),
++          spec.ctx[Spec.importKey]?.(spec.config, spec["_baseUrl"])
++            ?? importModule(name, spec["_baseUrl"], spec["_getStack"]),
+           // the previous inner fiber, if any, is unloading
+           spec["_innerFiber"]?.then(noop, noop)
+         ]);
+@@ -564,2 +565,9 @@
+   static hostKey = /* @__PURE__ */ Symbol.for("cordis.spec.host");
++  static importKey = Symbol.for("cordis.spec.import");
++  get disabled() {
++    return this.config.disabled === true || this._runtime?._disabled === true;
++  }
++  get componentFiber() {
++    return this._innerFiber?.uid === null ? undefined : this._innerFiber;
++  }
+   /** Standard Schema validator for `SpecConfig`. */
+diff --git a/lib/index.d.ts b/lib/index.d.ts
+--- a/lib/index.d.ts
++++ b/lib/index.d.ts
+@@ -15,2 +15,3 @@
+         [Spec.key]?: Spec;
++        [Spec.importKey]?: (config: SpecConfig, baseUrl: string) => Promise<unknown> | undefined;
+         /**
+@@ -74,2 +75,5 @@
+     static readonly hostKey: unique symbol;
++    static readonly importKey: unique symbol;
++    get disabled(): boolean;
++    get componentFiber(): Fiber | undefined;
+     /** Standard Schema validator for `SpecConfig`. */

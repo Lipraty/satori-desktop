@@ -17,9 +17,8 @@ const pagesKey: InjectionKey<ComputedRef<readonly Page[]>> = Symbol('satori:page
 const empty = { render: () => null }
 
 export function createPageRegistry(ctx: Context, router: Router) {
-  const paths = new Map<string, { candidates: Set<Page>; removeRoute: () => void }>()
-  const active = shallowReactive(new Map<string, Page>())
-  const pages = computed(() => [...active.values()].sort((a, b) =>
+  const paths = shallowReactive(new Map<string, { candidates: Set<Page>; removeRoute: () => void }>())
+  const pages = computed(() => [...paths.values()].map(group => group.candidates.values().next().value!).sort((a, b) =>
     Number(a.placement === 'bottom') - Number(b.placement === 'bottom')
     || Number(a.order === undefined) - Number(b.order === undefined)
     || (a.order ?? 0) - (b.order ?? 0),
@@ -60,22 +59,19 @@ export function createPageRegistry(ctx: Context, router: Router) {
         const removeRoute = router.addRoute({ path, name: page.key, component: view })
         route = { candidates: new Set([page]), removeRoute }
         paths.set(path, route)
-        active.set(path, page)
         rematch()
       }
-      const group = route
       return () => {
+        const group = paths.get(path)!
+        const active = group.candidates.values().next().value === page
         group.candidates.delete(page)
-        if (active.get(path) !== page) return
+        if (!active) return
         group.removeRoute()
         const next = group.candidates.values().next().value
         if (next) {
-          group.removeRoute = router.addRoute({ path, name: next.key, component: next.view })
-          active.set(path, next)
-        } else {
-          active.delete(path)
-          paths.delete(path)
-        }
+          paths.set(path, { candidates: group.candidates,
+            removeRoute: router.addRoute({ path, name: next.key, component: next.view }) })
+        } else paths.delete(path)
         rematch()
       }
     })

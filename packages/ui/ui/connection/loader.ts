@@ -61,19 +61,16 @@ interface EntryJob {
 export default defineComponent({
   name: 'sad:ui-plugin-loader',
   inject: ['rpc'],
-  apply(ctx, {
+  *apply(ctx, {
     load = src => import(/* @vite-ignore */ src) as Promise<UiPluginModule>,
     onReady, onError, onEntryError, onDisconnect, onReconnect,
   }: UiPluginLoaderConfig) {
     const stylesheets = new Map<string, Stylesheet>()
     const active = new Map<string, EntryJob>()
     const retiring = new Map<string, Promise<void>>()
-    const importing = new Map<string, Promise<UiPluginModule>>()
-    let revision = -1
-    let disposed = false
+    let initial = true
     let connected = true
-    let epoch = 0
-    let refreshing: RpcCall<UiPluginSnapshot> | undefined
+    let watching: RpcCall<UiPluginSnapshot> | undefined
 
     function fail(error: unknown) {
       ctx.logger.error('Failed to update frontend plugins: %o', error)
@@ -100,12 +97,7 @@ export default defineComponent({
       try {
         if (after) await after
         if (job.stopped || !ctx.fiber.isRunning) return
-        let module = importing.get(src)
-        if (!module) {
-          // Share in-flight loads; the browser's ESM cache owns settled modules.
-          module = load(src).finally(() => importing.delete(src))
-          importing.set(src, module)
-        }
+        const module = load(src)
         const styles = css?.map(src => acquireStylesheet(stylesheets, src))
         if (styles?.length) job.releaseStyles = () => {
           for (const style of styles) style.release()
@@ -116,6 +108,7 @@ export default defineComponent({
         await job.fiber
       } catch (error) {
         if (job.stopped || !ctx.fiber.isRunning) return
+        if (active.get(id) === job) active.delete(id)
         stop(id, job)
         ctx.logger.error('Failed to mount UI entry %s (%s): %o', name, id, error)
         onEntryError?.(entry, error)
@@ -123,12 +116,9 @@ export default defineComponent({
     }
 
     function receive(payload: UiPluginSnapshot) {
-      if (disposed || !connected || !ctx.fiber.isRunning) return
+      if (!ctx.fiber.isRunning) return
       try {
         const snapshot = parseUiPluginSnapshot(payload)
-        if (snapshot.revision <= revision) return
-        const initial = revision === -1
-        revision = snapshot.revision
         const desired = new Map(snapshot.entries.map(entry => [entry.id, entry.src]))
         for (const [id, job] of active) {
           if (desired.get(id) === job.src) continue
@@ -141,57 +131,47 @@ export default defineComponent({
           active.set(entry.id, job)
           void mount(entry, job, retiring.get(entry.id))
         }
-        if (initial) onReady?.()
+        if (initial) {
+          initial = false
+          onReady?.()
+        }
       } catch (error) {
         fail(error)
       }
     }
 
-    function resetSnapshot() {
-      epoch++
-      refreshing?.cancel()
-      refreshing = undefined
-      revision = -1
+    function stopWatching() {
+      const call = watching
+      watching = undefined
+      call?.cancel()
     }
 
-    const rpc = ctx.rpc
-    async function refresh() {
-      const current = epoch
-      const call = rpc.call('ui.entry.list')
-      refreshing = call
-      try {
-        const payload = await call
-        if (epoch === current) receive(payload)
-      } catch (error) {
-        // An event can supply a newer snapshot while the request is still pending.
-        if (epoch === current && revision === -1) fail(error)
-      } finally {
-        if (refreshing === call) refreshing = undefined
-      }
+    function refresh() {
+      stopWatching()
+      initial = true
+      const call = ctx.rpc.call('ui.entry.list', { watch: true })
+      watching = call
+      call.observe(payload => {
+        if (watching === call) receive(payload)
+      }, error => {
+        if (watching === call && ctx.fiber.isRunning) fail(error)
+      })
     }
 
-    // Subscribe before taking the snapshot so a racing announcement cannot be missed.
-    rpc.on('ui-entries-updated', receive)
-    ctx.effect(() => {
-      const disconnect = onDisconnect?.(() => {
-        connected = false
-        resetSnapshot()
-      })
-      const reconnect = onReconnect?.(() => {
-        connected = true
-        resetSnapshot()
-        void refresh()
-      })
-      return async () => {
-        disposed = true
-        disconnect?.()
-        reconnect?.()
-        resetSnapshot()
-        for (const [id, job] of active) stop(id, job)
-        active.clear()
-        await Promise.all(retiring.values())
-      }
+    yield async () => {
+      stopWatching()
+      for (const [id, job] of active) stop(id, job)
+      active.clear()
+      await Promise.all(retiring.values())
+    }
+    if (onDisconnect) yield onDisconnect(() => {
+      connected = false
+      stopWatching()
     })
-    void refresh()
+    if (onReconnect) yield onReconnect(() => {
+      connected = true
+      refresh()
+    })
+    if (connected) refresh()
   },
 })

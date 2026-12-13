@@ -1,9 +1,8 @@
 declare module '@satoriapp/rpc' {
   interface RpcRoutes {
-    'ui.entry.list': () => UiPluginSnapshot
-  }
-  interface RpcEvents {
-    'ui-entries-updated': UiPluginSnapshot
+    'ui.entry.list': (params?: { watch?: boolean }) => UiPluginSnapshot
+    'native.pickFile': () => Promise<string | null>
+    'native.openExternal': (url: string) => Promise<void>
   }
 }
 
@@ -15,18 +14,11 @@ export interface UiPluginEntry {
 }
 
 export interface UiPluginSnapshot {
-  readonly revision: number
   readonly entries: readonly UiPluginEntry[]
 }
 
 function isRecord(input: unknown): input is Record<string, unknown> {
   return typeof input === 'object' && input !== null
-}
-
-function parseCounter(input: unknown, name: string): number {
-  if (typeof input !== 'number' || !Number.isSafeInteger(input) || input < 0)
-    throw new TypeError(`Invalid UI plugin snapshot ${name}.`)
-  return input
 }
 
 /** Validate and decode a root-relative asset path without normalizing away traversal. */
@@ -48,7 +40,6 @@ export function parseUiPluginSnapshot(input: unknown): UiPluginSnapshot {
   if (!isRecord(input))
     throw new TypeError('Expected a UI plugin snapshot.')
 
-  const revision = parseCounter(input.revision, 'revision')
   if (!Array.isArray(input.entries))
     throw new TypeError('Invalid UI plugin snapshot entries.')
 
@@ -75,5 +66,5 @@ export function parseUiPluginSnapshot(input: unknown): UiPluginSnapshot {
     }
   })
 
-  return { revision, entries }
+  return { entries }
 }

@@ -1,5 +1,5 @@
 import type { RpcCall } from '@satoriapp/rpc'
-import { hasInjectionContext, inject, shallowReadonly, shallowRef, triggerRef, watch, type InjectionKey, type Ref } from 'vue'
+import { computed, hasInjectionContext, inject, shallowRef, watch, type InjectionKey, type Ref } from 'vue'
 
 export type RpcStatus = RpcCall<unknown>['status']
 
@@ -10,9 +10,9 @@ export const rpcConnectionKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol('sa
  */
 export function useRpc<T, Y = T>(source: () => RpcCall<T, Y>) {
   const connected = hasInjectionContext() ? inject(rpcConnectionKey, undefined) : undefined
-  const value = shallowRef<T | Y | undefined>(undefined)
-  const status = shallowRef<RpcStatus>('pending')
-  const error = shallowRef<unknown>(undefined)
+  const state = shallowRef<{ value: T | Y | undefined, status: RpcStatus, error: unknown }>({
+    value: undefined, status: 'pending', error: undefined,
+  })
 
   watch(() => {
     if (connected?.value === false) return { ok: false as const, disconnected: true as const }
@@ -30,44 +30,40 @@ export function useRpc<T, Y = T>(source: () => RpcCall<T, Y>) {
       unobserve?.()
     })
 
-    function initialize() {
-      if (initialized) return active
-      initialized = true
-      value.value = undefined
-      if (!active) return false
-      error.value = undefined
-      if (!active) return false
-      status.value = 'pending'
-      return active
-    }
-
     if (!result.ok) {
-      if (!initialize()) return
-      if ('error' in result) error.value = result.error
-      if (active) status.value = result.disconnected ? 'cancelled' : 'failed'
+      state.value = {
+        value: undefined, error: 'error' in result ? result.error : undefined,
+        status: result.disconnected ? 'cancelled' : 'failed',
+      }
       return
     }
 
     const call = result.call
     const dispose = call.observe((next) => {
-      if (!active || !initialize()) return
-      status.value = 'active'
       if (!active) return
-      // Deltas may mutate the same root object instead of replacing it.
-      if (Object.is(value.value, next)) triggerRef(value)
-      else value.value = next
+      initialized = true
+      state.value = { value: next, status: 'active', error: undefined }
     }, (cause) => {
-      if (!active || !initialize()) return
-      error.value = cause
-      if (active) status.value = call.status === 'cancelled' ? 'cancelled' : 'failed'
+      if (!active) return
+      state.value = {
+        value: initialized ? state.value.value : undefined,
+        status: call.status === 'cancelled' ? 'cancelled' : 'failed', error: cause,
+      }
+      initialized = true
     }, () => {
-      if (active && initialize()) status.value = 'completed'
+      if (!active) return
+      state.value = { value: initialized ? state.value.value : undefined, status: 'completed', error: undefined }
+      initialized = true
     })
     unobserve = dispose
     // An immediate observation can synchronously invalidate this watcher.
     if (!active) dispose()
-    else initialize()
+    else if (!initialized) state.value = { value: undefined, status: 'pending', error: undefined }
   }, { immediate: true, flush: 'sync' })
 
-  return { value: shallowReadonly(value), status: shallowReadonly(status), error: shallowReadonly(error) } as const
+  return {
+    value: computed(() => state.value.value),
+    status: computed(() => state.value.status),
+    error: computed(() => state.value.error),
+  } as const
 }

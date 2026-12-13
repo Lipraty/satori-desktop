@@ -22,12 +22,12 @@
     "schemastery": "^3.18.0"
   },
   "peerDependencies": {
-    "@satoriapp/network": "workspace:*",
+    "@satoriapp/config": "workspace:*",
     "@satoriapp/rpc": "workspace:*",
     "@satoriapp/ui": "workspace:*"
   },
   "peerDependenciesMeta": {
-    "@satoriapp/network": {
+    "@satoriapp/config": {
       "optional": true
     },
     "@satoriapp/rpc": {
@@ -39,11 +39,10 @@
   },
   "devDependencies": {
     "@cordisjs/server": "^2.0.0-rc.1",
-    "@satoriapp/network": "workspace:*",
+    "@satoriapp/config": "workspace:*",
     "@satoriapp/rpc": "workspace:*",
     "@satoriapp/ui": "workspace:*",
     "@satorijs/plugin-server": "^3.0.0-alpha.0",
-    "vue": "^3.5.0",
-    "ws": "^8.20.0"
+    "vue": "^3.5.0"
   }
 }

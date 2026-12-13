@@ -3,49 +3,42 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "main": "index.js",
-  "files": ["index.js", "initialize.js", "migrate.js", "schema.js", "satori.yml"],
+  "files": [
+    "cordis.yml",
+    "satoriapp.yml"
+  ],
   "packageManager": "yarn@4.4.0",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "start": "node index.js"
+    "start": "cordis"
   },
   "dependencies": {
     "@cordisjs/database": "^4.2.0",
+    "@cordisjs/database-sqlite": "^6.0.0",
     "@cordisjs/fs": "2.0.0-rc.2",
     "@cordisjs/fs-node": "1.0.0-rc.0",
     "@cordisjs/group": "2.0.0-rc.0",
     "@cordisjs/http": "^2.0.0-rc.1",
+    "@cordisjs/include": "2.0.0-rc.2",
     "@cordisjs/server": "^2.0.0-rc.1",
-    "@satoriapp/adapter-crossgram-qqnt": "workspace:*",
-    "@satoriapp/adapter-sap": "workspace:*",
-    "@satoriapp/chat": "workspace:*",
-    "@satoriapp/config": "workspace:*",
-    "@satoriapp/desktop": "workspace:*",
-    "@satoriapp/electron": "workspace:*",
-    "@satoriapp/group-client": "workspace:*",
-    "@satoriapp/group-server": "workspace:*",
-    "@satoriapp/im": "workspace:*",
-    "@satoriapp/network": "workspace:*",
-    "@satoriapp/rpc": "workspace:*",
-    "@satoriapp/rpc-ipc": "workspace:*",
-    "@satoriapp/sap-server": "workspace:*",
-    "@satoriapp/settings": "workspace:*",
-    "@satoriapp/ui": "workspace:*",
-    "@satoriapp/web": "workspace:*",
+    "@cordisjs/spec": "1.0.0-rc.0",
+    "@satoriapp/adapter-crossgram-qqnt": "0.1.0",
+    "@satoriapp/adapter-sap": "0.0.0",
+    "@satoriapp/chat": "0.0.0",
+    "@satoriapp/config": "0.0.0",
+    "@satoriapp/electron": "0.0.0",
+    "@satoriapp/im": "0.0.0",
+    "@satoriapp/im-storage": "0.0.0",
+    "@satoriapp/rpc": "0.0.0",
+    "@satoriapp/rpc-http": "0.0.0",
+    "@satoriapp/rpc-ipc": "0.0.0",
+    "@satoriapp/sap-server": "0.0.0",
+    "@satoriapp/ui": "0.0.0",
     "@satorijs/adapter-satori": "^2.0.0-alpha.0",
     "@satorijs/core": "^5.0.0-alpha.0",
     "@satorijs/plugin-server": "^3.0.0-alpha.0",
-    "cordis": "4.0.0-rc.15",
-    "schemastery": "^3.18.0",
-    "undici": "^7.0.0",
-    "yaml": "^2.9.1"
-  },
-  "devDependencies": {
-    "@satoriapp/rpc-http": "workspace:*",
-    "electron": "45.6.1",
-    "ws": "^8.20.0"
+    "cordis": "4.0.0-rc.15"
   }
 }

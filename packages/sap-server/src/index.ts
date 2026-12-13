@@ -1,15 +1,12 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import type { Request, Response } from '@cordisjs/server'
-import type { IM } from '@satoriapp/im'
-import { isSapAction, sapError, SapError } from '@satoriapp/protocol'
+import { isSapAction, sapError, SapError, type IM, type MediaResolver } from '@satoriapp/protocol'
+import { resolveMedia, serveMedia } from '@satoriapp/protocol/media-node'
 import { defineComponent } from 'cordis'
 import Schema from 'schemastery'
 import { drain, runAction } from './actions.ts'
 import { serveEvents } from './events.ts'
-import { serveMedia } from './media.ts'
-
-export { serveMedia } from './media.ts'
 
 export const Config = Schema.object({
   // Keep the root /v1 namespace available to the standard SP gateway.
@@ -24,6 +21,7 @@ export default defineComponent({
   Config,
   apply(ctx, { path, token }: Config) {
     const im: IM = ctx.im
+    const mediaResolver: MediaResolver = (...args) => resolveMedia(ctx, ...args)
     const server = ctx.intercept('std:server', { path }).std.server
     const lifetime = new AbortController()
     const active = new Set<ServerResponse>()
@@ -80,7 +78,7 @@ export default defineComponent({
         drain(request)
         const pathname = '/media/internal' + request.params[1]
         const search = request.url.slice(request.path.length)
-        const handled = await serveMedia(im.openMedia, pathname, search, request._req, response._res, lifetime.signal)
+        const handled = await serveMedia(mediaResolver, pathname, search, request._req, response._res, lifetime.signal)
         // serveMedia writes directly to the Node response; claim it for Cordis as well.
         response.status = handled ? response._res.statusCode : 404
       })
@@ -92,11 +90,11 @@ export default defineComponent({
     })
 
     const closeEvents = serveEvents(ctx, server, im, checkToken, lifetime.signal)
-    ctx.effect(() => () => {
+    return () => {
       lifetime.abort()
       closeEvents()
       for (const response of active) response.destroy()
       active.clear()
-    })
+    }
   },
 })

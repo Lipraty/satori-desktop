@@ -20,10 +20,5 @@
     "cordis": "4.0.0-rc.15",
     "schemastery": "^3.18.0",
     "undici": "^7.0.0"
-  },
-  "devDependencies": {
-    "@satoriapp/im": "workspace:*",
-    "@types/ws": "^8.18.1",
-    "ws": "^8.20.0"
   }
 }

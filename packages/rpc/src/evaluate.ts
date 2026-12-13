@@ -1,11 +1,12 @@
-import { createObserver, DeltaState, type Observer } from '@cordisjs/muon'
+import { createObserver, DeltaState, type Delta, type Mutation, type Observer, type PathSegment } from '@cordisjs/muon'
 import { applyDelta } from './delta.ts'
-import type { RpcFrame, RpcInvoker, RpcTransport } from './wire.ts'
+import { copyInput, copyOutput, type RpcFrame, type RpcInvoker, type RpcTransport } from './wire.ts'
 
 interface Tracked {
   data: object
   observer: Observer<object>
   version: number
+  delta?: Delta
 }
 
 const tracked = new WeakMap<object, Tracked>()
@@ -20,18 +21,23 @@ export function observable<T extends object>(data: T): T {
 function sameValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
-  if (a instanceof ArrayBuffer || b instanceof ArrayBuffer) {
-    if (!(a instanceof ArrayBuffer && b instanceof ArrayBuffer) || a.byteLength !== b.byteLength) return false
-    const bytes = new Uint8Array(b)
-    return new Uint8Array(a).every((byte, i) => bytes[i] === byte)
-  }
   const keys = Object.keys(a)
   return keys.length === Object.keys(b).length && keys.every(key =>
     Object.hasOwn(b, key) && sameValue(Reflect.get(a, key), Reflect.get(b, key)))
 }
 
-// Capture wire values before resuming the producer. A shared proxy flushed by
-// another evaluation needs a new baseline, never that evaluation's next delta.
+// JSON omits undefined object properties and turns undefined array entries into null.
+function normalizeMutation(mutation: Mutation, parent?: PathSegment) {
+  const key = mutation.path.at(-1) ?? parent
+  if (mutation.kind.type === 'batch') {
+    for (const item of mutation.kind.items) normalizeMutation(item, key)
+  } else if (mutation.kind.type === 'replace' && mutation.kind.value === undefined) {
+    if (typeof key === 'string') mutation.kind = { type: 'delete' }
+    else if (typeof key === 'number') mutation.kind.value = null
+  }
+}
+
+// Independent evaluations share one flush; lagging readers need a new baseline.
 class Output {
   seq = 0
   private previous?: Tracked
@@ -41,20 +47,25 @@ class Output {
   commit(value: unknown, final: boolean): RpcFrame | undefined {
     const current = value && typeof value === 'object' ? tracked.get(value) : undefined
     if (current) {
-      const continuous = current === this.previous && this.version === current.version
       const mutation = current.observer.flush()
-      if (mutation) current.version++
-      this.version = current.version
-      if (continuous) {
-        if (!mutation) return
-        const delta = structuredClone(new DeltaState().dump(mutation))
-        return { type: 'delta', seq: this.seq++, delta }
+      if (mutation) {
+        current.version++
+        current.delta = undefined
+        normalizeMutation(mutation)
+        current.delta = copyOutput(new DeltaState().dump(mutation))
       }
-    } else if (final && this.seq && !this.previous && sameValue(this.snapshot, value)) {
-      return
+      if (current === this.previous) {
+        if (this.version === current.version) return
+        if (this.version === current.version - 1 && current.delta !== undefined) {
+          this.version = current.version
+          return { type: 'delta', seq: this.seq++, delta: structuredClone(current.delta) }
+        }
+      }
+      this.version = current.version
     }
+    const snapshot = copyOutput(current ? current.data : value)
+    if (!current && final && this.seq && !this.previous && sameValue(this.snapshot, snapshot)) return
     this.previous = current
-    const snapshot = structuredClone(current ? current.data : value)
     this.snapshot = current ? undefined : snapshot
     return { type: 'value', seq: this.seq++, value: snapshot }
   }
@@ -152,7 +163,7 @@ export async function runCall(invoker: RpcInvoker, route: string, payload: unkno
 export function localStart(invoker: RpcInvoker): RpcTransport['start'] {
   return (route, payload, receive, fail) => {
     const controller = new AbortController()
-    const frames = evaluate(invoker, route, structuredClone(payload), controller)
+    const frames = evaluate(invoker, route, copyInput(payload), controller)
     void (async () => {
       for await (const frame of frames) receive(frame)
     })().catch(fail)

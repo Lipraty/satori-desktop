@@ -1,6 +1,5 @@
-import type { Login } from '@satorijs/protocol'
 import { SapError } from './errors.ts'
-import type { ImMethods, LoginIdentity, LoginMethods, LoginSelector } from './im.ts'
+import type { ImLogin, ImMethods } from './im.ts'
 
 // Keep the public action set explicit. An SP method or a new service property is not a network grant.
 export const sapActions = {
@@ -22,7 +21,7 @@ export const sapActions = {
   'message.read': { name: 'readMessage', fields: ['channel_id', 'seq'], required: 2 },
   'message.delete': { name: 'deleteMessage', fields: ['channel_id', 'message_id'], required: 2 },
   'message.hide': { name: 'hideMessage', fields: ['channel_id', 'message_id'], required: 2 },
-} as const satisfies Record<string, { name: keyof ImMethods | keyof LoginMethods, fields: readonly string[], required: number }>
+} as const satisfies Record<string, { name: keyof ImMethods | keyof ImLogin, fields: readonly string[], required: number }>
 
 export type SapAction = keyof typeof sapActions
 
@@ -50,16 +49,4 @@ export function sapArguments(action: SapAction, body: unknown): unknown[] {
     }
     throw new SapError('invalid_request')
   })
-}
-
-export function resolveLogin(selector: LoginSelector, logins: Iterable<Login>): LoginIdentity {
-  if ('selfId' in selector) {
-    if (selector.platform && selector.selfId) return { platform: selector.platform, selfId: selector.selfId }
-  } else {
-    if (selector.platform && selector.user?.id) return { platform: selector.platform, selfId: selector.user.id }
-    for (const login of logins) {
-      if (login.sn === selector.sn && login.platform && login.user?.id) return { platform: login.platform, selfId: login.user.id }
-    }
-  }
-  throw new SapError('unknown_login')
 }

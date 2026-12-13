@@ -56,9 +56,8 @@ export class RpcCall<T, Y = T> implements Promise<T>, AsyncIterable<T | Y> {
       }
       if (frame.type === 'delta' && !this.seq) throw new Error('RPC delta without a baseline.')
       if (frame.type === 'value') {
-        // Electron freezes objects copied across contextBridge. Muon needs a writable replica.
-        const value = frame.value as T | Y
-        this.current = Object.isFrozen(value) ? snapshot(value) : value
+        // A transport may deliver one frame to several calls or retain it.
+        this.current = snapshot(frame.value as T | Y)
       } else {
         this.current = applyDelta(this.current, frame.delta)
       }
@@ -93,7 +92,7 @@ export class RpcCall<T, Y = T> implements Promise<T>, AsyncIterable<T | Y> {
     if (this.done) return
     this.state = status
     this.failure = error
-    if (status === 'completed') this.waiter?.resolve(this.final())
+    if (status === 'completed') this.waiter?.resolve(this.empty ? undefined as T : this.current as T)
     else this.waiter?.reject(error)
     for (const listener of this.listeners) this.notify(listener, status === 'completed', error)
     this.listeners.clear()
@@ -125,10 +124,9 @@ export class RpcCall<T, Y = T> implements Promise<T>, AsyncIterable<T | Y> {
   private final(): T { return this.empty ? undefined as T : snapshot(this.current as T) }
 
   private result(): Promise<T> {
-    if (this.waiter) return this.waiter.promise
     if (this.done) return this.state === 'completed' ? Promise.resolve(this.final()) : Promise.reject(this.failure)
-    this.waiter = Promise.withResolvers<T>()
-    return this.waiter.promise
+    this.waiter ??= Promise.withResolvers<T>()
+    return this.waiter.promise.then(snapshot)
   }
 
   then<A = T, B = never>(resolve?: ((value: T) => A | PromiseLike<A>) | null, reject?: ((reason: unknown) => B | PromiseLike<B>) | null) {

@@ -11,11 +11,6 @@
     "cordis": "4.0.0-rc.15"
   },
   "devDependencies": {
-    "@satoriapp/desktop": "workspace:*",
-    "@satoriapp/im": "workspace:*",
-    "@satoriapp/rpc": "workspace:*",
-    "@satoriapp/rpc-ipc": "workspace:*",
-    "@satoriapp/ui": "workspace:*",
     "electron": "45.6.1"
   }
 }

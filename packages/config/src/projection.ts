@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { isJsExpr, isRawValue, Spec, type SpecConfig } from '@cordisjs/spec'
-import { Context, Inject, type Fiber } from 'cordis'
+import { Context, FiberState, Inject, type Fiber } from 'cordis'
 import type Schema from 'schemastery'
 import type { CatalogPlugin, ConfigEntryState, ConfigSchema, ConfigServiceInfo, ConfigTreeEntry, ConfigTreeSnapshot } from '../shared/protocol.ts'
 import { isAdapter } from './catalog.ts'
@@ -9,7 +9,7 @@ import type { PluginImports } from './imports.ts'
 import type { ConfigInclude } from './repository.ts'
 import { hasSecret, isConfig, redactConfig, schemaForSettings } from './schema.ts'
 
-export function rawConfig(config: unknown): Record<string, unknown> {
+function rawConfig(config: unknown): Record<string, unknown> {
   if (isRawValue(config)) config = config.__rawValue
   return isConfig(config) ? config : {}
 }
@@ -22,42 +22,42 @@ function serviceInfo(ctx: Context, name: string): ConfigServiceInfo {
 
 function stateOf(spec: Spec | undefined, fiber: Fiber | undefined, stopped: boolean, missing: readonly string[], failed: boolean): ConfigEntryState {
   if (stopped) return 'stopped'
-  if (failed || fiber?.state === 3) return 'failed'
+  if (failed || fiber?.state === FiberState.FAILED) return 'failed'
   if (fiber?.isReady) return 'active'
-  if (missing.length || fiber?.state === 0 || fiber?.state === 5) return 'pending'
-  if (!spec || spec.inertia || fiber?.state === 1) return 'loading'
-  return 'stopped'
+  if (missing.length || fiber && !fiber.isRunning) return 'pending'
+  return !spec || spec.inertia || fiber ? 'loading' : 'stopped'
 }
 
-export interface ConfigProjection {
-  snapshot(): ConfigTreeSnapshot
-  changed(): void
-  reload(id: string): string | undefined
-}
+export type ConfigProjection = ReturnType<typeof projectConfig>
 
-export function projectConfig(ctx: Context, tree: ConfigInclude, imports: PluginImports): ConfigProjection {
-  const { catalog: catalogMetadata, components } = imports
+export function projectConfig(tree: ConfigInclude, imports: PluginImports) {
+  const ctx = tree.ctx
   const failures = new WeakMap<Spec, unknown>()
   const observing = new WeakMap<Spec, { config: SpecConfig, work: Promise<unknown> | undefined, state: Fiber['state'] | undefined }>()
   const knownProvisions = new Map<string, Set<string>>()
   const schemas = new WeakMap<Schema, ConfigSchema>()
-  let previousSnapshot: ConfigTreeSnapshot | undefined
-  let timer: NodeJS.Timeout | undefined
+  const invalidated = Symbol('config/changed')
+  const changed = () => ctx.emit(invalidated)
 
-  function changed() {
-    if (timer || !ctx.fiber.isRunning) return
-    timer = setTimeout(() => {
-      timer = undefined
-      if (!ctx.fiber.isRunning) return
-      const next = snapshot()
-      if (isDeepStrictEqual(next, previousSnapshot)) return
-      previousSnapshot = next
-      ctx.emit('config/changed', next)
-    }, 10)
+  async function* watch(signal: AbortSignal, project?: (value: ConfigTreeSnapshot) => ConfigTreeSnapshot) {
+    const { stream } = await import('@satoriapp/rpc')
+    let previous: ConfigTreeSnapshot | undefined
+    for await (const _ of stream<void>(signal, publish => {
+      const stop = ctx.on(invalidated, publish)
+      const status = ctx.on('internal/status', () => publish(), { global: true })
+      const services = ctx.on('internal/service', () => publish(), { global: true })
+      publish()
+      return () => { stop(); status(); services() }
+    })) {
+      if (signal.aborted) break
+      const current = snapshot()
+      const next = project ? project(current) : current
+      if (isDeepStrictEqual(next, previous)) continue
+      previous = next
+      yield next
+    }
+    return previous!
   }
-  ctx.on('internal/status', changed, { global: true })
-  ctx.on('internal/service', changed, { global: true })
-  ctx.effect(() => () => clearTimeout(timer))
 
   function observe(spec: Spec, fiber: Fiber | undefined) {
     const work = spec.inertia
@@ -97,18 +97,21 @@ export function projectConfig(ctx: Context, tree: ConfigInclude, imports: Plugin
       names.add(impl.name)
     }
     const catalog: CatalogPlugin[] = []
-    const names = new Set<string>([...catalogMetadata.keys(), ...components.keys()])
+    const names = new Set(imports.catalog.keys())
 
     function walk(declarations: readonly ConfigDeclaration[], parent: string | null = null, ancestorDisabled = false) {
       for (const decl of declarations) {
         const { id, from } = decl
         if (!id) continue
+        const children = nested(decl)
         const isGroup = decl.name === groupName
         const name = isGroup ? decl.package ?? groupName : decl.name
         if (!from) names.add(name)
         const spec = tree.resolve(id)
-        const fiber = spec && tree.components.get(spec)
-        if (spec && !ancestorDisabled && decl.disabled !== true) observe(spec, fiber)
+        const fiber = spec?.componentFiber
+        const disabled = spec?.disabled ?? decl.disabled === true
+        const stopped = ancestorDisabled || disabled
+        if (spec && !stopped) observe(spec, fiber)
         const { metadata, component, schema } = plugin(name, from, fiber)
         const config = rawConfig(decl.config)
         const overrides = Inject.resolve(isJsExpr(decl.inject) ? undefined : decl.inject)
@@ -116,31 +119,28 @@ export function projectConfig(ctx: Context, tree: ConfigInclude, imports: Plugin
         const services = Object.fromEntries([...deps].map(service => [service, serviceInfo(fiber?.ctx ?? spec?.ctx ?? ctx, service)]))
         for (const service of deps) provisionNames.add(service)
         const missing = Object.keys(services).filter(service => !services[service].available)
-        const disabled = decl.disabled === true
-        const stopped = ancestorDisabled || disabled
         const error = !stopped && spec ? failures.get(spec) : undefined
         const state = stateOf(spec, fiber, stopped, missing, Boolean(error))
         const sensitive = schema ? hasSecret(schema) : decl.config != null
         const provides = new Set([...(metadata?.provides ?? []), ...(knownProvisions.get(name) ?? [])])
         entries.push({
           id, parent, name, label: metadata?.label, adapter: !isGroup && (metadata?.adapter ?? isAdapter(name)), isGroup, disabled, state,
+          conditional: isJsExpr(decl.disabled) || undefined,
           error: state === 'failed' ? sensitive || !(error instanceof Error) ? 'Plugin failed to load.' : error.message : undefined,
           inject: { services, missing },
           provides: [...provides], isolate: decl.isolate ?? {},
           schema: schema && schemas.get(schema), config: schema && redactConfig(schema, config),
         })
-        const children = nested(decl)
         if (children) walk(children, id, stopped)
       }
     }
     walk(tree.entries)
     for (const name of names) {
-      const { metadata, component } = plugin(name)
+      const metadata = imports.metadata(name)
       const provides = [...new Set([...(metadata?.provides ?? []), ...(knownProvisions.get(name) ?? [])])]
       for (const service of provides) provisionNames.add(service)
-      const isGroup = name === groupName || metadata?.group === true
-      catalog.push({ name, label: metadata?.label, adapter: !isGroup && (metadata?.adapter ?? isAdapter(name)), isGroup,
-        inject: Object.keys(Inject.resolve(component?.inject)), provides })
+      const isGroup = name === groupName || !!metadata?.group
+      catalog.push({ name, label: metadata?.label, adapter: !isGroup && (metadata?.adapter ?? isAdapter(name)), isGroup, provides })
     }
     const services = Object.fromEntries([...provisionNames].sort().map(name => [name, serviceInfo(ctx, name)]))
     return { entries, catalog, services }
@@ -149,7 +149,7 @@ export function projectConfig(ctx: Context, tree: ConfigInclude, imports: Plugin
   function reload(id: string): string | undefined {
     const spec = tree.resolve(id)
     if (!spec) return 'No running declaration has that ID.'
-    const fiber = tree.components.get(spec)
+    const fiber = spec.componentFiber
     if (!fiber && !failures.has(spec)) return 'This plugin is not ready to reload.'
     failures.delete(spec)
     observing.delete(spec)
@@ -158,5 +158,5 @@ export function projectConfig(ctx: Context, tree: ConfigInclude, imports: Plugin
     changed()
   }
 
-  return { snapshot, changed, reload }
+  return { snapshot, changed, watch, reload }
 }

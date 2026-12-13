@@ -1,20 +1,14 @@
 <script setup lang="ts">
-import { useContext, useRpc } from '@satoriapp/ui'
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { useContext } from '@satoriapp/ui'
+import { computed, onMounted, ref, watch } from 'vue'
 import type { PersonLogin } from '../../shared/protocol.ts'
 
+const props = defineProps<{ logins?: readonly PersonLogin[], accountError: string }>()
 const rpc = useContext().rpc
-const emit = defineEmits<{ close: [], created: [id: string] }>()
+const emit = defineEmits<{ close: [], created: [id: string], retry: [] }>()
 const dialog = ref<HTMLDialogElement | null>(null)
-const query = shallowRef({ watch: true })
-const { value: logins, status: accountStatus, error: accountFailure } = useRpc(() => rpc.call('chat.login.list', query.value))
-const accountError = computed(() => {
-  const cause = accountFailure.value
-  if (cause !== undefined) return cause instanceof Error ? cause.message : String(cause)
-  return accountStatus.value === 'cancelled' ? 'Host connection lost.' : ''
-})
-const accounts = computed(() => accountError.value ? undefined :
-  logins.value?.filter(login => login.status === 1 && login.user?.id && login.platform))
+const accounts = computed(() => props.accountError ? undefined :
+  props.logins?.filter(login => login.status === 1 && login.user?.id && login.platform))
 const accountSn = ref<number>()
 watch(accounts, next => {
   if (next && !next.some(login => login.sn === accountSn.value)) accountSn.value = next[0]?.sn
@@ -40,7 +34,7 @@ async function createChat() {
   submitting.value = true
   submitError.value = ''
   try {
-    const result = await rpc.call('chat.user.channel.create', {
+    const result = await rpc.call('user.channel.create', {
       login: { sn: selected.sn }, body: { user_id },
     })
     if (dialog.value?.open) {
@@ -72,7 +66,7 @@ onMounted(() => dialog.value!.showModal())
       <p v-if="!accounts && !accountError" class="fluent-caption" role="status">Loading accounts…</p>
       <div v-else-if="accountError" class="account-error">
         <p class="fluent-alert" role="alert">{{ accountError }}</p>
-        <button type="button" class="fluent-button" @click="query = { watch: true }">Retry accounts</button>
+        <button type="button" class="fluent-button" @click="emit('retry')">Retry accounts</button>
       </div>
       <p v-else-if="!accounts?.length" class="fluent-caption" role="status">
         No connected accounts. Check your account connection or adapter.

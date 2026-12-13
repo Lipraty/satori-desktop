@@ -1,94 +1,120 @@
 import type {} from '@cordisjs/fs'
-import type { SpecConfig } from '@cordisjs/spec'
+import { Spec, type SpecConfig } from '@cordisjs/spec'
 import type {} from '@satoriapp/rpc'
-import { Service, type Component, type Context } from 'cordis'
+import type {} from '@satoriapp/ui/server'
+import { Service, type Component, type Context, type Fiber } from 'cordis'
 import type Schema from 'schemastery'
-import type { ConfigTreeSnapshot } from '../shared/protocol.ts'
 import { PluginImports } from './imports.ts'
 import { projectConfig, type ConfigProjection } from './projection.ts'
 import { ConfigInclude, initializeManifest } from './repository.ts'
-import { installConfigRpc, type ConfigTransactions } from './rpc.ts'
+import { installAccountRpc, installConfigRpc } from './rpc.ts'
+import { createTransactions, type ConfigTransactions } from './transactions.ts'
+import { refinements } from './satori.ts'
+import { createRemoteAccounts, type AdapterPermissions, type NetworkLoginQr } from './network/accounts.ts'
+import { projectAdapterLogins } from './network/logins.ts'
 
 export * from '../shared/protocol.ts'
+export type { AdapterPermissions, NetworkLoginQr } from './network/accounts.ts'
 
 export interface PluginMetadata {
   component?: Component
   label: string
   provides?: readonly string[]
   adapter?: boolean
-  /** This package exports one-time initial members for a native Group. */
+  /** The package exports initial declarations for a native Group. */
   group?: boolean
   /** Refine a recognized Schemastery schema for settings (for example, a secret role). */
   schema?: (schema: Schema) => Schema | undefined
 }
 
 export interface ConfigTreeOptions {
+  network?: boolean
+  settings?: boolean
   path?: string
-  initial: SpecConfig[]
+  initial?: SpecConfig[]
   plugins?: Readonly<Record<string, PluginMetadata>>
   /** Workspace resolution fallback when the project has no local installation. */
   packageBase?: string
 }
 
 declare module 'cordis' {
-  interface Events {
-    'config/changed'(snapshot: ConfigTreeSnapshot): void
-  }
   interface Context {
     configTree: ConfigTreeServer
+    network: true
+    accountPermissions: AdapterPermissions
+    networkAccounts: ReturnType<typeof createRemoteAccounts>
+    networkLoginQr: NetworkLoginQr
   }
 }
 
-export class ConfigTreeServer extends Service {
+export default class ConfigTreeServer extends Service {
   static inject = ['std:fs']
   private readonly options: ConfigTreeOptions
-  private catalog!: ReadonlyMap<string, PluginMetadata>
-  private api!: ConfigTransactions
   private tree!: ConfigInclude
+  private readonly consumers: Fiber<void>[] = []
+  transactions!: ConfigTransactions
 
-  label(name: string) { return this.catalog.get(name)?.label }
-
-  get transactions(): ConfigTransactions {
-    return this.api
+  async settle() {
+    // Services supplied by the tree itself can activate these injections after init.
+    try { await this.tree.settle() }
+    finally { await Promise.all(this.consumers) }
   }
 
-  settle(): Promise<void> {
-    return this.tree.settle()
-  }
-
-  constructor(ctx: Context, options: ConfigTreeOptions) {
+  constructor(ctx: Context, options: ConfigTreeOptions = {}) {
     super(ctx, 'configTree')
     this.options = options
   }
 
   async [Service.init]() {
     const ctx = this.ctx
-    const { path = 'satori.yml', initial, plugins, packageBase } = this.options
-    const fs = ctx.std.fs
-    const url = fs.resolve(path)
-    const imports = new PluginImports(ctx, url, plugins, packageBase)
-    await fs.mkdir(new URL('.', url), { recursive: true })
-    await imports.prepare()
-    this.catalog = imports.catalog
-    await initializeManifest(fs, url, initial, imports)
+    const { path = 'satoriapp.yml', initial, plugins, packageBase, network = true, settings = true } = this.options
+    const url = ctx.std.fs.resolve(path)
+    const imports = new PluginImports(url, { ...plugins, ...refinements }, packageBase)
+    if (initial) {
+      await ctx.std.fs.mkdir(new URL('.', url), { recursive: true })
+      await initializeManifest(ctx, url, initial)
+    }
     let projection: ConfigProjection | undefined
-    const tree = await ctx.use(ConfigInclude, { path, imports, changed: () => projection?.changed() })
+    const host = ctx.extend({ [Spec.importKey]: imports.import.bind(imports) })
+    const tree = await host.use(ConfigInclude, { path, watch: true, imports, changed: () => projection?.changed() })
     if (!tree) throw new Error('Configuration was not mounted.')
     this.tree = tree
-    await imports.prepareEntries(tree.entries)
-    projection = projectConfig(ctx, tree, imports)
-    this.api = installConfigRpc(ctx, tree, imports, projection)
-    projection.changed()
-
-    // Watch after seeding the file and coalesce notifications from atomic renames.
-    let timer: NodeJS.Timeout | undefined
-    fs.watch(tree.url).on('change', () => {
-      if (timer) return
-      timer = setTimeout(() => {
-        timer = undefined
-        if (ctx.fiber.isRunning) void tree.refresh()
-      }, 80)
+    projection = projectConfig(tree, imports)
+    const api = this.transactions = createTransactions(tree, imports, projection)
+    let prepared: Promise<void> | undefined
+    const prepare = () => prepared ??= imports.prepare().then(() => imports.prepareEntries(tree.entries))
+    this.consumers.push(ctx.inject(['rpc'], async scope => {
+      await prepare()
+      installConfigRpc(scope, api)
+      if (network) projectAdapterLogins(scope)
+      projection.changed()
+    }))
+    if (network) {
+      ctx.provide('network', true)
+      ctx.inject(['rpc', 'networkAccounts'], installAccountRpc)
+      this.consumers.push(ctx.inject(['accountPermissions'], async scope => {
+        await prepare()
+        scope.provide('networkAccounts', createRemoteAccounts(scope, scope.accountPermissions, api))
+      }))
+    }
+    ctx.inject(['ui'], ({ ui }) => {
+      if (network) ui.entry({
+        name: 'network',
+        dev: new URL('../ui/network/index.ts', import.meta.url),
+        prod: new URL('../dist/network.js', import.meta.url),
+      })
+      if (settings) ui.entry({
+        name: 'settings',
+        dev: new URL('../ui/settings/index.ts', import.meta.url),
+        prod: new URL('../dist/settings.js', import.meta.url),
+      })
     })
-    ctx.effect(() => () => clearTimeout(timer))
+    try {
+      await this.settle()
+    } catch (error) {
+      // Individual Spec failures are editable through the surviving configuration host.
+      if (!(error instanceof AggregateError)) throw error
+      ctx.logger.warn('%d plugin declarations failed to start.', error.errors.length)
+    }
   }
 }

@@ -1,6 +1,7 @@
 import { Spec } from '@cordisjs/spec'
-import type {} from '@satoriapp/network'
+import type {} from '@satoriapp/config'
 import type {} from '@satoriapp/rpc'
+import type {} from '@satoriapp/ui/server'
 import { defineComponent, symbols } from 'cordis'
 import type {} from '../shared/protocol.ts'
 import CrossgramQqntBot from './index.ts'
@@ -31,9 +32,16 @@ export default defineComponent({
       async refresh(id, sn) { return findAdapterBot(id, sn).refreshLoginQr() },
     })
 
-    ctx.inject(['rpc'], scope => {
-      scope.rpc.handle('qqnt.login.qr', params => findBot(params?.id).getLoginQr())
-      scope.rpc.handle('qqnt.login.refresh', params => findBot(params?.id).refreshLoginQr())
+    ctx.inject(['rpc', 'network'], scope => {
+      scope.rpc.handle('qqnt.login.qr', params => findBot(params?.id).getLoginQr(), 'local')
+      scope.rpc.handle('qqnt.login.refresh', params => findBot(params?.id).refreshLoginQr(), 'local')
+      scope.inject(['ui'], ({ ui }) => {
+        ui.entry({
+          name: 'qqnt-login',
+          dev: new URL('../ui/login.ts', import.meta.url),
+          prod: new URL('../dist/login.js', import.meta.url),
+        })
+      })
     })
   },
 })

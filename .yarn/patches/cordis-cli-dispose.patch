@@ -1,0 +1,23 @@
+diff --git a/bin.js b/bin.js
+--- a/bin.js
++++ b/bin.js
+@@ -9,3 +9,7 @@
+ const ctx = new Context()
++const stop = () => ctx.fiber.dispose().catch(error => {
++  ctx.logger.error(error)
++  process.exitCode = 1
++})
+ 
+ await ctx.use(Fs)
+@@ -17,2 +21,4 @@
+   await fiber.ctx[Spec.hostKey].settle()
++  process.once('SIGINT', stop)
++  process.once('SIGTERM', stop)
+ } catch (error) {
+diff --git a/lib/fiber.d.ts b/lib/fiber.d.ts
+--- a/lib/fiber.d.ts
++++ b/lib/fiber.d.ts
+@@ -26,2 +26,2 @@
+-export declare const enum FiberState {
++export declare enum FiberState {
+     /** Waiting for required services to become available. */

@@ -27,15 +27,17 @@ export type MediaResult = MediaFileResult | MediaStreamResult
 export type MediaResolver = (target: InternalMediaTarget, range?: string, signal?: AbortSignal) => Promise<MediaResult | undefined>
 
 // Keep the original bytes: a URL parser would normalize dot segments before validation.
-export function parseInternalMediaPath(pathname: string, search = ''): InternalMediaTarget | undefined {
-  const match = /^\/media\/internal\/([^/?#]+)\/([^/?#]+)\/([^/?#][^?#]*)$/.exec(pathname)
-  if (!match || (search && !/^\?[^#]*$/.test(search))) return
-  const path = pathname.slice('/media/internal/'.length)
-  // Same path and query restrictions as parseInternalUrl in @satoriapp/element.
-  if (/[ \\]|%(?:25)*(?:[01][\da-f]|2f|5c|7f)|(?:^|\/)(?:\.|%(?:25)*2e){1,2}(?:\/|$)/i.test(path)) return
-  if (/[\x00-\x1f\x7f]|%(?:25)*00/i.test(pathname + search)) return
-  const [, platform, selfId, resource] = match
-  return { platform, selfId, path: resource, search, key: `internal:${path}${search}` }
+export function parseInternalMedia(input: string): InternalMediaTarget | undefined {
+  const match = /^internal[:/](([^/?#]+)\/([^/?#]+)\/([^/?#][^?#]*))(\?[^#]*)?$/.exec(input)
+  if (!match || /[\x00-\x1f\x7f]|%(?:25)*00/i.test(input)) return
+  const [, target, platform, selfId, path, search = ''] = match
+  if (/[ \\]|%(?:25)*(?:[01][\da-f]|2f|5c|7f)|(?:^|\/)(?:\.|%(?:25)*2e){1,2}(?:\/|$)/i.test(target)) return
+  return { platform, selfId, path, search, key: `internal:${target}${search}` }
+}
+
+export function parseInternalMediaPath(pathname: string, search = '') {
+  if (!pathname.startsWith('/media/internal/') || pathname.includes('?') || search && !search.startsWith('?')) return
+  return parseInternalMedia(pathname.slice('/media/'.length) + search)
 }
 
 export function mediaHeaders(contentType: string): Record<string, string> {

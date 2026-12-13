@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { parseInternalUrl, sanitizeExternalUrl } from '@satoriapp/element'
+import { resolveMedia } from '@satoriapp/element'
+import MessageContent from '@satoriapp/element/browser'
 import type { ChatMessage } from '../../shared/protocol.ts'
 import { useContext } from '@satoriapp/ui'
 import { ContextMenuContent, ContextMenuItem, ContextMenuPortal, ContextMenuRoot, ContextMenuTrigger } from 'reka-ui'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import type { TimelineMessage } from '../composables/useChatTimeline.ts'
-import MessageContent from './MessageContent.vue'
 
 const props = defineProps<{
   messages: readonly TimelineMessage[]
@@ -13,10 +13,14 @@ const props = defineProps<{
   groupChat: boolean
   canDelete: boolean
   deleting: ReadonlySet<string>
+  portalTarget?: HTMLElement
 }>()
-const emit = defineEmits<{ copy: [message: ChatMessage], reply: [message: ChatMessage], delete: [message: ChatMessage, local: boolean] }>()
+const emit = defineEmits<{ copy: [message: ChatMessage], reply: [message: ChatMessage], delete: [message: ChatMessage, local: boolean], dismiss: [pendingId: string] }>()
 const mediaBase = useContext().get('mediaBase') ?? '/media/internal/'
 const brokenAvatars = ref(new Set<string>())
+watch(() => props.messages.map(message => message.user.avatar), avatars => {
+  for (const avatar of brokenAvatars.value) if (!avatars.includes(avatar)) brokenAvatars.value.delete(avatar)
+})
 const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const fiveMinutes = 5 * 60 * 1000
@@ -27,8 +31,7 @@ function sameDay(first: number, second: number) {
 }
 
 function sameGroup(first?: TimelineMessage, second?: TimelineMessage) {
-  if (!first || !second || first.user.id !== second.user.id ||
-      first.created_at === undefined || second.created_at === undefined) return false
+  if (!first || !second || first.user.id !== second.user.id) return false
   const gap = second.created_at - first.created_at
   return gap >= 0 && gap < fiveMinutes && sameDay(first.created_at, second.created_at)
 }
@@ -36,7 +39,7 @@ function sameGroup(first?: TimelineMessage, second?: TimelineMessage) {
 function startsDay(index: number) {
   const current = props.messages[index].created_at
   const previous = props.messages[index - 1]?.created_at
-  return current !== undefined && (previous === undefined || !sameDay(previous, current))
+  return previous === undefined || !sameDay(previous, current)
 }
 
 function dayLabel(timestamp: number) {
@@ -53,8 +56,7 @@ function initials(name: string) {
 
 function avatarUrl(avatar?: string) {
   if (!avatar || brokenAvatars.value.has(avatar)) return
-  const internal = parseInternalUrl(avatar)
-  return internal ? `${mediaBase}${internal.platform}/${internal.selfId}/${internal.path}${internal.search}` : sanitizeExternalUrl(avatar)
+  return resolveMedia(avatar, mediaBase)
 }
 </script>
 
@@ -65,7 +67,7 @@ function avatarUrl(avatar?: string) {
       :class="{ outgoing: message.user.id === selfId, 'group-start': !sameGroup(messages[index - 1], message), 'group-end': !sameGroup(message, messages[index + 1]) }"
     >
       <time
-        v-if="message.created_at !== undefined && startsDay(index)" class="day-separator"
+        v-if="startsDay(index)" class="day-separator"
         :datetime="new Date(message.created_at).toISOString()"
       >{{ dayLabel(message.created_at) }}</time>
       <div class="message-line">
@@ -85,8 +87,9 @@ function avatarUrl(avatar?: string) {
           </ul>
           <p v-if="message.error !== undefined" class="send-error" role="alert">
             <span aria-hidden="true">!</span> Send not confirmed: {{ message.error }}
+            <button type="button" class="fluent-button" @click="emit('dismiss', message.pending_id)">Dismiss</button>
           </p>
-          <p v-else class="fluent-caption send-status" role="status">Sending…</p>
+          <p v-else-if="message.user.id === selfId" class="fluent-caption send-status" role="status">Sending…</p>
         </div>
         <ContextMenuRoot v-else>
           <ContextMenuTrigger as-child>
@@ -94,13 +97,13 @@ function avatarUrl(avatar?: string) {
               <strong v-if="groupChat && message.user.id !== selfId && !sameGroup(messages[index - 1], message)" class="message-author">{{ message.user.name || message.user.id }}</strong>
               <div class="bubble-content">
                 <MessageContent class="message-body" :content="message.content" />
-                <time v-if="message.created_at !== undefined" class="message-time" :datetime="new Date(message.created_at).toISOString()">
+                <time class="message-time" :datetime="new Date(message.created_at).toISOString()">
                   {{ timeFormat.format(message.created_at) }}
                 </time>
               </div>
             </div>
           </ContextMenuTrigger>
-          <ContextMenuPortal to=".satori-shell">
+          <ContextMenuPortal :to="portalTarget">
             <ContextMenuContent class="context-menu">
               <ContextMenuItem class="context-item" @select="emit('copy', message)">Copy</ContextMenuItem>
               <ContextMenuItem class="context-item" @select="emit('reply', message)">Reply</ContextMenuItem>

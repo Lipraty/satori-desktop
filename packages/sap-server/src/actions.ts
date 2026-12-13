@@ -1,8 +1,7 @@
 import type { Request } from '@cordisjs/server'
-import type { IM } from '@satoriapp/im'
 import {
-  encodeResult, resolveLogin, sapActions, sapArguments, SapError,
-  type LoginIdentity, type LoginMethods, type SapAction,
+  encodeResult, sapActions, sapArguments, SapError,
+  type IM, type ImLogin, type SapAction,
 } from '@satoriapp/protocol'
 
 const MAX_JSON_BYTES = 1024 * 1024
@@ -46,23 +45,20 @@ async function readBody(request: Request, multipart: boolean): Promise<unknown> 
 
 async function readFiles(request: Request): Promise<File[]> {
   const form = await readBody(request, true) as FormData
-  const parts = new Map<number, File>()
+  const files: File[] = []
   let size = 0
+  let count = 0
   for (const [name, value] of form) {
     const match = /^file(0|[1-9]\d*)$/.exec(name)
     if (!match || !(value instanceof File)) throw new SapError('invalid_request')
     const index = Number(match[1])
-    if (!Number.isSafeInteger(index) || index >= MAX_FILES || parts.has(index)) throw new SapError('invalid_request')
+    if (!Number.isSafeInteger(index) || index >= MAX_FILES || files[index]) throw new SapError('invalid_request')
     size += value.size
     if (size > MAX_UPLOAD_BYTES) throw new SapError('too_large')
-    parts.set(index, value)
+    files[index] = value
+    count++
   }
-  const files: File[] = []
-  for (let index = 0; index < parts.size; index++) {
-    const file = parts.get(index)
-    if (!file) throw new SapError('invalid_request')
-    files.push(file)
-  }
+  if (files.length !== count) throw new SapError('invalid_request')
   return files
 }
 
@@ -70,28 +66,32 @@ function decodeHeader(value: string): string {
   try { return decodeURIComponent(value) } catch { throw new SapError('invalid_request') }
 }
 
-async function identity(request: Request, im: IM): Promise<LoginIdentity> {
+function selectLogin(request: Request, im: IM): ImLogin {
+  const { logins } = im.account
   const platform = request.headers.get('satori-platform')
   const user = request.headers.get('satori-user-id')
   const serial = request.headers.get('satori-login-sn')
   if (platform !== null || user !== null) {
     if (platform === null || user === null || serial !== null) throw new SapError('invalid_request')
-    const selector = { platform: decodeHeader(platform), selfId: decodeHeader(user) }
-    if (!selector.platform || !selector.selfId) throw new SapError('invalid_request')
-    // The pair is a durable identity even while the login is offline.
-    return resolveLogin(selector, [])
+    if (!platform || !user) throw new SapError('invalid_request')
+    const name = decodeHeader(platform), id = decodeHeader(user)
+    const login = logins.find(item => item.platform === name && item.user.id === id)
+    if (!login) throw new SapError('unknown_login')
+    return login
   }
   if (serial === null) throw new SapError('invalid_request')
   const value = decodeHeader(serial)
   const sn = Number(value)
   if (!/^-?\d+$/.test(value) || !Number.isSafeInteger(sn)) throw new SapError('invalid_request')
-  return resolveLogin({ sn }, await im.getLoginList())
+  const login = logins.find(item => item.sn === sn)
+  if (!login) throw new SapError('unknown_login')
+  return login
 }
 
 export async function runAction(request: Request, im: IM, action: SapAction): Promise<unknown> {
   if (action === 'upload.create') {
     const files = await readFiles(request)
-    const login = im.as(await identity(request, im))
+    const login = selectLogin(request, im)
     const urls = await login.createUpload(...files)
     if (!Array.isArray(urls) || urls.length !== files.length || urls.some(url => typeof url !== 'string'))
       throw new SapError('internal')
@@ -101,8 +101,8 @@ export async function runAction(request: Request, im: IM, action: SapAction): Pr
   const args = sapArguments(action, await readBody(request, false))
   if (action === 'login.list') return encodeResult(action, await im.getLoginList())
   if (action === 'conversation.list') return encodeResult(action, await im.getConversationList())
-  const login = im.as(await identity(request, im))
-  const method = sapActions[action].name as keyof LoginMethods
+  const login = selectLogin(request, im)
+  const method = sapActions[action].name
   const result = await Reflect.apply(login[method], login, args)
   return encodeResult(action, result)
 }

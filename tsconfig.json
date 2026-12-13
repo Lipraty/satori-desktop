@@ -20,7 +20,6 @@
     "packages/*/build/**/*.ts",
     "launcher/src/**/*.mjs",
     "launcher/build/**/*.mjs",
-    "boilerplate/*.js",
     "launcher/*.mts"
   ]
 }

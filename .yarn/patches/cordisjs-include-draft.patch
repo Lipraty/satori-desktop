@@ -1,0 +1,59 @@
+diff --git a/lib/index.js b/lib/index.js
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -741,3 +741,15 @@
+ var Include = class {
+-  constructor(ctx, config) {
++  static draft(ctx, path, source) {
++    return new Include(ctx, { path }, source);
++  }
++  get entries() {
++    return this._applied?.tree ?? [];
++  }
++  get source() {
++    return this.cache?.content;
++  }
++  get root() {
++    return this._rootFiber;
++  }
++  constructor(ctx, config, source) {
+     this.config = config;
+@@ -748,3 +757,9 @@
+     this.type = types[ext];
++    if (source !== undefined) {
++      this.ctx = ctx;
++      this._parse(typeof source === "string" ? source : this.dump(source));
++      this._applied = { tree: this.cache.data, patches: [] };
++      return;
++    }
+     ctx[Spec.hostKey] = this;
+     this.ctx = ctx.intercept("std:fs", { baseUrl: new URL(".", this.url).href });
+@@ -945,2 +960,6 @@
+   _commit() {
++    if (!this._rootFiber) {
++      this._applied.tree = applyJournal(structuredClone(this.cache.data), this.journal);
++      return;
++    }
+     this._scheduleApply();
+@@ -1128,3 +1147,6 @@
+     if (content === this.cache?.content) return;
++    this._parse(content);
++  }
++  _parse(content) {
+     let data;
+     let syntax;
+diff --git a/lib/index.d.ts b/lib/index.d.ts
+--- a/lib/index.d.ts
++++ b/lib/index.d.ts
+@@ -54,2 +54,7 @@
+ export declare class Include implements SpecHost {
++    /** Edit a validated source without installing a host, starting fibers or writing a file. */
++    static draft(ctx: Context, path: string, source: string | SpecConfig[]): Pick<Include, 'entries' | 'create' | 'update' | 'remove' | 'dump'>;
++    get entries(): readonly SpecConfig[];
++    protected get source(): string | undefined;
++    protected get root(): Fiber | undefined;
+     /** Configuration options for this include instance. */
+@@ -182,2 +187,2 @@
+-    private dump;
++    dump(data: readonly SpecConfig[]): string;
+ }

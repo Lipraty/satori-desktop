@@ -1,4 +1,19 @@
-export * from '@satorijs/protocol'
+// Only the data model used by SAP; the runtime API stays in Satori Core.
+export type {
+  BidiList,
+  Channel,
+  Direction,
+  Friend,
+  Guild,
+  GuildMember,
+  GuildRole,
+  List,
+  Login,
+  Message,
+  Methods,
+  Order,
+  User,
+} from '@satorijs/protocol'
 export * from './im.ts'
 export * from './actions.ts'
 export * from './errors.ts'

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { parseMessageContent, type Element } from '@satoriapp/element'
+import { messageText } from '@satoriapp/element'
 import { useContext, useElements } from '@satoriapp/ui'
 import { ContextMenuContent, ContextMenuItem, ContextMenuPortal, ContextMenuRoot, ContextMenuTrigger } from 'reka-ui'
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import MessageComposer from '../components/MessageComposer.vue'
 import MessageTimeline from '../components/MessageTimeline.vue'
 import NewChat from '../components/NewChat.vue'
@@ -12,11 +12,14 @@ import { useChatSession } from '../composables/useChatSession.ts'
 const props = defineProps<{ conversationId?: string }>()
 const rpc = useContext().rpc
 const elementContributions = useElements()
+const pageRoot = ref<HTMLElement>()
+const portalTarget = ref<HTMLElement>()
+onMounted(() => { portalTarget.value = pageRoot.value?.closest<HTMLElement>('.satori-shell') ?? pageRoot.value })
 
 const {
-  connection, channels, selectedId, selected, currentStatus, messages, hasMore, loading, messageList, draft, attachments,
-  reply, sending, deleting, pinning, error, historyError, onScroll, loadOlder, send, deleteMessage, addFiles, removeFile,
-  replyToMessage, clearReply, pinChannel, copyMessage, selectChannel,
+  connection, channels, selectedId, selected, currentStatus, messages, hasMore, hasNewer, loading, messageList, draft, attachments,
+  reply, sending, deleting, pinning, error, historyError, onScroll, loadOlder, loadNewer, send, deleteMessage, dismissPending, addFiles, removeFile,
+  replyToMessage, clearReply, pinChannel, copyMessage, selectChannel, logins, accountError, retryAccounts,
 } = useChatSession(rpc)
 const search = ref('')
 const filteredChannels = computed(() => {
@@ -56,26 +59,7 @@ function channelDate(timestamp: number) {
   return sameDay(date, today) ? 'Yesterday' : dateFormat.format(date)
 }
 
-function text(value: unknown) { return typeof value === 'string' ? value : '' }
-function elementsText(elements: Element[]): string {
-  return elements.map(({ type, attrs, children }) => {
-    switch (type) {
-      case 'text': return text(attrs.content)
-      case 'br': return '\n'
-      case 'p': return elementsText(children) + '\n'
-      case 'at': return '@' + (attrs.type === 'all' || attrs.id === 'all' ? 'all' : text(attrs.name) || text(attrs.id) || 'unknown')
-      case 'img': return '[Image]'
-      case 'audio': return '[Audio]'
-      case 'video': return '[Video]'
-      case 'file': return '[File]'
-      case 'quote': return children.length ? elementsText(children) : text(attrs.content) || text(attrs.text) || '[Quote]'
-      case 'a': return children.length ? elementsText(children) : text(attrs.href) || '[Link]'
-      default: return elementContributions.get(type)?.preview?.(attrs) ?? (children.length ? elementsText(children) : `[${type}]`)
-    }
-  }).join('')
-}
-function messageText(content: string) { return elementsText(parseMessageContent(content)) }
-function previewText(content: string) { return messageText(content).replace(/\s+/g, ' ').trim() }
+function previewText(content: string) { return messageText(content, elementContributions).replace(/\s+/g, ' ').trim() }
 
 function initials(name: string) {
   const match = /^\s*(\S)\S*(?:\s+(\S))?/u.exec(name)
@@ -85,7 +69,7 @@ function initials(name: string) {
 </script>
 
 <template>
-  <div class="chat">
+  <div ref="pageRoot" class="chat">
     <nav class="fluent-panel channels" aria-label="Chats">
       <header class="fluent-panel-header channel-toolbar">
         <input v-model="search" class="fluent-input channel-search" type="search" aria-label="Search chats" placeholder="Search">
@@ -118,15 +102,15 @@ function initials(name: string) {
                   <span class="channel-bottom">
                     <span class="channel-preview">{{ previews.get(channel.conversation_id) }}</span>
                     <span
-                      v-if="(channel.unread_count ?? 0) > 0" class="fluent-badge unread-badge"
+                      v-if="channel.unread_count > 0" class="fluent-badge unread-badge"
                       :aria-label="`${channel.unread_count} unread messages`"
-                    >{{ (channel.unread_count ?? 0) > 99 ? '99+' : channel.unread_count }}</span>
+                    >{{ channel.unread_count > 99 ? '99+' : channel.unread_count }}</span>
                   </span>
                   <span class="fluent-visually-hidden">{{ channel.self_name }} · {{ channel.platform }}</span>
                 </span>
               </button>
             </ContextMenuTrigger>
-            <ContextMenuPortal to=".satori-shell">
+            <ContextMenuPortal :to="portalTarget">
               <ContextMenuContent class="context-menu">
                 <ContextMenuItem class="context-item" :disabled="pinning.has(channel.conversation_id)" @select="pinChannel(channel)">
                   {{ channel.pinned ? 'Unpin conversation' : 'Pin conversation' }}
@@ -135,11 +119,14 @@ function initials(name: string) {
             </ContextMenuPortal>
           </ContextMenuRoot>
         </template>
-        <p v-if="connection && !channels.length" class="fluent-caption channel-empty">No known channels.</p>
+        <p v-if="!channels.length && connection" class="fluent-caption channel-empty">No known channels.</p>
         <p v-else-if="channels.length && !filteredChannels.length" class="fluent-caption channel-empty" role="status">No matching chats.</p>
       </div>
     </nav>
-    <NewChat v-if="newChatOpen" @created="showChannel" @close="newChatOpen = false" />
+    <NewChat
+      v-if="newChatOpen" :logins="logins" :account-error="accountError"
+      @created="showChannel" @close="newChatOpen = false" @retry="retryAccounts"
+    />
 
     <section class="fluent-panel conversation" aria-labelledby="conversation-title">
       <header class="fluent-panel-header conversation-header">
@@ -167,9 +154,13 @@ function initials(name: string) {
           <p v-else-if="!messages.length && !historyError" class="fluent-caption stream-note">No messages yet.</p>
           <MessageTimeline
             :messages="messages" :self-id="selected.self_id" :group-chat="selected.kind === 'guild'" :deleting="deleting"
-            :can-delete="selected.can_delete"
-            @copy="copyMessage(messageText($event.content))" @reply="replyToMessage($event, previewText($event.content))" @delete="deleteMessage"
+            :can-delete="selected.can_delete" :portal-target="portalTarget"
+            @copy="copyMessage(messageText($event.content, elementContributions))" @reply="replyToMessage($event, previewText($event.content))"
+            @delete="deleteMessage" @dismiss="dismissPending"
           />
+          <div v-if="hasNewer" class="older">
+            <button type="button" class="fluent-button" :disabled="loading" @click="loadNewer">Load newer</button>
+          </div>
         </template>
         <p v-else-if="channels.length" class="fluent-caption stream-note">Choose a channel to see its messages.</p>
       </div>
@@ -178,7 +169,7 @@ function initials(name: string) {
       <p v-if="error" class="fluent-alert conversation-error" role="alert">{{ error }}</p>
       <MessageComposer
         v-if="selected" v-model="draft" :attachments="attachments" :reply="reply"
-        :busy="sending" :disabled="currentStatus !== 'ready'"
+        :busy="sending" :disabled="currentStatus !== 'ready'" :portal-target="portalTarget"
         @add-files="addFiles" @remove-file="removeFile" @clear-reply="clearReply" @send="send"
       >
         <template #tools><sad-slot name="composer.toolbar" :conversation="selected" /></template>

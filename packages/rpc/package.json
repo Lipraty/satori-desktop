@@ -7,11 +7,5 @@
   "dependencies": {
     "@cordisjs/muon": "0.2.2",
     "cordis": "4.0.0-rc.15"
-  },
-  "devDependencies": {
-    "@cordisjs/server": "^2.0.0-rc.1",
-    "@satoriapp/rpc-http": "workspace:*",
-    "@satoriapp/rpc-ipc": "workspace:*",
-    "undici": "^7.0.0"
   }
 }

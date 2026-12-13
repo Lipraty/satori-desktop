@@ -17,10 +17,12 @@ export function useChatSession(rpc: Rpc) {
   const { channelError, ...channels } = useChatChannels(context)
   const { selectedId, selected, currentStatus } = channels
   const ready = () => !!selected.value && currentStatus.value === 'ready'
-  const { receiveCreated, receiveUpdated, receiveDeleted, sendOutgoing, ...timeline } = useChatTimeline(context, selectedId, ready)
+  const { receivePreview, receiveCreated, receiveUpdated, receiveDeleted, sendOutgoing, ...timeline } =
+    useChatTimeline(context, selectedId, ready)
   const drafts = useChatDrafts(context, selectedId, selected, ready, sendOutgoing)
 
   const subscriptions = [
+    rpc.on('message-preview', ({ conversation_id, message }) => receivePreview(conversation_id, message)),
     rpc.on('message-created', ({ conversation_id, message }) => receiveCreated(conversation_id, message)),
     rpc.on('message-updated', ({ conversation_id, message }) => receiveUpdated(conversation_id, message)),
     rpc.on('message-deleted', ({ conversation_id, uid }) => receiveDeleted(conversation_id, uid)),

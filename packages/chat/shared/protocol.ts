@@ -18,12 +18,6 @@ export interface ChannelSummary {
   readonly last_message?: { readonly id: string, readonly seq: string, readonly content: string, readonly created_at: number }
 }
 
-export interface ChatConnection {
-  readonly revision: number
-  readonly status: ConnectionStatus
-  readonly account?: { readonly id: string, readonly name: string, readonly platform: string }
-}
-
 export type ChatUser = Wire<User>
 export interface ChatMessage {
   readonly id: string
@@ -89,7 +83,6 @@ interface OpenDirectResult {
 
 declare module '@satoriapp/rpc' {
   interface RpcRoutes {
-    'im.status': (params?: WatchParams) => Promise<{ connection: ChatConnection }>
     'conversation.list': (params?: WatchParams) => Promise<ChannelSummary[]>
     'conversation.pin': (params: { conversation_id: string, pinned: boolean }) => Promise<void>
     'message.list': (params: MessageListParams) => Promise<MessagePage>
@@ -97,13 +90,12 @@ declare module '@satoriapp/rpc' {
     'message.delete': (params: { conversation_id: string, message_id: string }) => Promise<void>
     'message.hide': (params: { conversation_id: string, message_id: string }) => Promise<void>
     'message.read': (params: { conversation_id: string, seq: string }) => Promise<{ unread_count: number }>
-    'chat.login.list': (params?: WatchParams) => Promise<PersonLogin[]>
-    'chat.user.channel.create': (params: OpenDirectParams) => Promise<OpenDirectResult>
     'login.list': (params?: WatchParams) => Promise<PersonLogin[]>
     'friend.list': (params: { login: { sn: number }, body: { next?: string } }) => Promise<Wire<List<Friend>>>
     'user.channel.create': (params: OpenDirectParams) => Promise<OpenDirectResult>
   }
   interface RpcEvents {
+    'message-preview': { conversation_id: string, message?: PendingChatMessage }
     'message-created': { conversation_id: string, message: ChatMessage, unread_count?: number }
     'message-updated': { conversation_id: string, message: ChatMessage }
     'message-deleted': { conversation_id: string, message_id: string, uid: string, unread_count?: number }

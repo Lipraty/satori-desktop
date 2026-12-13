@@ -1,7 +1,7 @@
 import type { Login } from '@satorijs/protocol'
 import type { SapAction } from './actions.ts'
 import { SapError } from './errors.ts'
-import type { ImEvents } from './im.ts'
+import type { IdentifiedLogin, ImEvents } from './im.ts'
 
 // Only SP/SAP fields cross the boundary. In particular, never enumerate a bot's
 // user object, a provider's private metadata, or an arbitrary upstream error.
@@ -87,8 +87,9 @@ export function decodeResult(action: SapAction, value: unknown) {
   return results[action](value, false)
 }
 
-export function encodeLogins(value: Login[]) { return logins(value, true) }
-export function decodeLogins(value: unknown) { return logins(value, false) as Login[] }
+const accountLogins = array(identity)
+export function encodeLogins(value: readonly IdentifiedLogin[]) { return accountLogins(value, true) }
+export function decodeLogins(value: unknown) { return accountLogins(value, false) as IdentifiedLogin[] }
 
 const loginEvent = resource({ login }, ['login'])
 const promoted = { login: identity, channel, message, user, member, guild, operator: user, unreadCount: integer }

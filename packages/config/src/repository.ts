@@ -1,262 +1,137 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import Fs, { FsError } from '@cordisjs/fs'
-import MemoryFs from '@cordisjs/fs-memory'
-import Group from '@cordisjs/group'
+import { FsError, type Fs } from '@cordisjs/fs'
 import Include from '@cordisjs/include'
 import type { Spec, SpecConfig } from '@cordisjs/spec'
-import { Context, type Fiber } from 'cordis'
-import type { ConfigMutationResult } from '../shared/protocol.ts'
-import { initializeGroups, type ConfigDeclaration } from './groups.ts'
+import type { Context } from 'cordis'
+import type { ConfigFailure, ConfigMutationResult } from '../shared/protocol.ts'
+import type { ConfigDeclaration } from './groups.ts'
 import type { PluginImports } from './imports.ts'
 
-export class ConfigInclude extends Include {
-  private root?: Fiber
-  private deferredCommits?: Map<Spec, Partial<SpecConfig>>
-  private deferredRefresh = false
-  private rejectedWrite?: Uint8Array
-  readonly components = new WeakMap<Spec, Fiber>()
+type Draft = ReturnType<typeof Include.draft>
+type EditResult = ConfigFailure | void
+export type EditManifest = (draft: Draft, entries: readonly ConfigDeclaration[]) => EditResult | Promise<EditResult>
 
+function failure(message: string): ConfigFailure {
+  return { ok: false, error: { kind: 'save', message } }
+}
+
+async function read(fs: Fs, url: URL) {
+  try { return await fs.file(url).text() } catch (error) {
+    if (error instanceof FsError && error.code === 'NotFound') return undefined
+    throw error
+  }
+}
+
+// Compare immediately before replacement, including when rolling a failed activation back.
+async function replace(fs: Fs, url: URL, expected: string | undefined, contents: string) {
+  const temp = new URL(`.satori-config-${randomUUID()}.tmp`, url)
+  await fs.file(temp).write(contents, { mode: 0o600, exclusive: true })
+  let published = false
+  try {
+    if ((await read(fs, url)) !== expected) return false
+    await fs.rename(temp, url)
+    published = true
+    return true
+  } finally {
+    if (!published) await fs.remove(temp, { force: true })
+  }
+}
+
+export async function initializeManifest(ctx: Context, url: URL, initial: ConfigDeclaration[]) {
+  const fs = ctx.std.fs
+  if (await read(fs, url) !== undefined) return
+  const draft = Include.draft(ctx, url.href, initial)
+  if (!await replace(fs, url, undefined, draft.dump(initial))) throw new Error('Plugin configuration changed during initialization.')
+}
+
+export class ConfigInclude extends Include {
+  private pending: Promise<unknown> = Promise.resolve()
+  private commits?: Map<Spec, Partial<SpecConfig>>
+  private rejected?: string
   private readonly options: Include.Config & { imports: PluginImports, changed: () => void }
 
   constructor(ctx: Context, options: Include.Config & { imports: PluginImports, changed: () => void }) {
     super(ctx, options)
     this.options = options
-    options.imports.bind(ctx, this)
-    const group = ctx.registry.resolve(Group)
-    const self = this
-    ctx.on('internal/fiber', fiber => {
-      if (fiber.parent.fiber === ctx.fiber && fiber.runtime?.callback === group) this.root = fiber
-    }, { global: true })
-    ctx.on('internal/update', function (_config, next) {
-      if (this === self.root) options.changed()
-      return next()
-    }, { global: true, prepend: true })
+    ctx.effect(() => () => this.pending)
   }
 
-  get entries(): readonly ConfigDeclaration[] {
-    return this.root?.config ?? []
+  // File notifications and editor operations must see the same committed revision.
+  private enqueue<T>(run: () => Promise<T>) {
+    const task = this.pending.then(run)
+    this.pending = task.catch(() => {})
+    return task
   }
 
-  async refresh() {
-    if (!this.ctx.fiber.isRunning) return
-    try {
-      // If the rollback could not reach disk, ignore notifications for our
-      // failed write, but continue to accept external replacements.
-      const rejected = this.rejectedWrite
-      if (rejected && Buffer.compare(await this.ctx.std.fs.file(this.url).bytes(), rejected) === 0) return
-      if (this.deferredCommits) {
-        this.deferredRefresh = true
-        return
-      }
-      if (!this.ctx.fiber.isRunning || this.rejectedWrite !== rejected) return
-      this.rejectedWrite = undefined
-      // A hand-written addition follows the same one-time initialization as
-      // an entry added through Settings, before any new child is activated.
-      await initializeManifest(this.ctx.std.fs, this.url, undefined, this.options.imports)
-      if (this.deferredCommits) {
-        this.deferredRefresh = true
-        return
-      }
-      if (this.ctx.fiber.isRunning) await this.readManifest()
-    } catch {
-      this.ctx.logger.error('Could not refresh plugin configuration.')
-    }
+  refresh() {
+    return this.enqueue(async () => {
+      if (!this.ctx.fiber.isRunning) return
+      const source = await read(this.ctx.std.fs, this.url)
+      if (source === undefined || source === this.rejected) return
+      this.rejected = undefined
+      if (source === this.source) return
+      await this.reloadManifest()
+    }).catch(() => this.ctx.logger.error('Could not refresh plugin configuration.'))
   }
 
-  private async readManifest() {
-    this.deferredRefresh = false
+  private async reloadManifest() {
     await super.refresh()
     await this.root
-    await this.options.imports.prepareEntries(this.entries)
+    if (this.ctx.get('rpc') || this.ctx.get('accountPermissions')) await this.options.imports.prepareEntries(this.entries)
     this.options.changed()
   }
 
   commit(spec: Spec, patch: Partial<SpecConfig>) {
-    if (!this.ctx.fiber.isRunning) return
-    if (this.deferredCommits) {
-      this.deferredCommits.set(spec, { ...this.deferredCommits.get(spec), ...patch })
-    } else if (!this.rejectedWrite) {
+    if (this.commits) this.commits.set(spec, { ...this.commits.get(spec), ...patch })
+    else if (!this.rejected && this.ctx.fiber.isRunning) {
       super.commit(spec, patch)
+      this.options.changed()
     }
   }
 
-  async save(fs: Fs, edit: EditManifest): Promise<EditFailure | { id?: string, saved: boolean }> {
-    // Keep the live Include's self-writes and watcher from racing the writer.
-    const commits = this.deferredCommits = new Map<Spec, Partial<SpecConfig>>()
-    let replay = true
-    try {
-      await this.flush()
-      const result = await writeManifest(fs, this.url, edit)
-      if ('ok' in result || !result.saved) return result
+  mutate(operation: () => Promise<ConfigMutationResult> | ConfigMutationResult): Promise<ConfigMutationResult> {
+    return this.enqueue(async () => {
+      if (!this.ctx.fiber.isRunning) return failure('The plugin configuration is closed.')
+      try { return await operation() } catch { return failure('Could not change the plugin declaration.') }
+    })
+  }
+
+  save(edit: EditManifest) {
+    return this.mutate(async () => {
+      const fs = this.ctx.std.fs
+      const commits = this.commits = new Map<Spec, Partial<SpecConfig>>()
       try {
-        if (this.ctx.fiber.isRunning) {
-          await this.readManifest()
-          if (this.ctx.fiber.isRunning && result.matches(this.entries)) {
-            this.rejectedWrite = undefined
-            return { id: result.id, saved: true }
+        await this.flush()
+        const original = await fs.file(this.url).text()
+        const draft = Include.draft(this.ctx, this.url.href, original)
+        const { entries } = draft
+        const error = await edit(draft, entries)
+        if (error) return error
+        const unchanged = isDeepStrictEqual(entries, draft.entries)
+        const written = unchanged ? original : draft.dump(draft.entries)
+        if (!unchanged && !await replace(fs, this.url, original, written)) return failure('The configuration changed during editing.')
+        try {
+          await this.reloadManifest()
+          if (this.ctx.fiber.isRunning && this.source === written) {
+            this.rejected = undefined
+            return { ok: true }
           }
+        } catch { /* A rejected refresh requires the same rollback as an unreadable file. */ }
+        commits.clear()
+        if (!unchanged) {
+          this.rejected = written
+          const restored = await replace(fs, this.url, written, original)
+          this.rejected = undefined
+          if (this.ctx.fiber.isRunning) await this.reloadManifest()
+          if (!restored) return failure('External configuration changes were kept.')
+          if (this.source !== original) return failure('Restored the file but could not reload the previous configuration.')
         }
-      } catch {
-        // A rejected refresh needs the same recovery as an unmatched tree.
-      }
-      replay = false
-      return result.commit ? await this.recover(fs, result.commit) : saveFailure('Could not reload plugin configuration.')
-    } finally {
-      this.deferredCommits = undefined
-      if (replay) for (const [spec, patch] of commits) this.commit(spec, patch)
-      if (this.deferredRefresh) await this.refresh()
-    }
-  }
-
-  private async recover(fs: Fs, commit: ManifestCommit) {
-    let external: Uint8Array | undefined
-    try {
-      external = await replaceManifest(fs, this.url, commit.written, commit.original)
-    } catch {
-      this.rejectedWrite = commit.written
-      return saveFailure('Could not reload plugin configuration or restore the previous manifest.')
-    }
-    const restored = external === undefined
-    if (!this.rejectedWrite || Buffer.compare(external ?? commit.original, this.rejectedWrite) !== 0) {
-      this.rejectedWrite = undefined
-      try {
-        if (this.ctx.fiber.isRunning) await this.readManifest()
-        if (!this.ctx.fiber.isRunning || !restored || isDeepStrictEqual(this.entries, commit.entries)) {
-          return saveFailure(restored
-            ? 'Could not reload plugin configuration. The previous manifest was restored.'
-            : 'Could not reload plugin configuration. External changes were kept.')
-        }
-      } catch {
-        // The file is safe, but the live tree could not be reconciled.
-      }
-    }
-    return saveFailure(restored
-      ? 'Restored the previous manifest but could not recover the live plugin configuration.'
-      : 'Kept external changes but could not recover the live plugin configuration.')
-  }
-
-  report(type: 'apply' | 'reload' | 'unload', fiber: Fiber, spec: Spec) {
-    super.report(type, fiber, spec)
-    if (type !== 'unload') this.components.set(spec, fiber)
-    else if (this.components.get(spec) === fiber) this.components.delete(spec)
-  }
-}
-
-class ManifestWriter extends Include {
-  finish() { return this.flush() }
-}
-
-type Edit = {
-  id: string
-  matches: (entries: readonly ConfigDeclaration[]) => boolean
-  unchanged?: boolean
-}
-type EditFailure = Extract<ConfigMutationResult, { ok: false }>
-
-export type EditManifest = (writer: Include, entries: readonly ConfigDeclaration[]) => Promise<Edit | EditFailure>
-
-type ManifestCommit = {
-  original: Uint8Array<ArrayBuffer>
-  written: Uint8Array
-  entries: readonly SpecConfig[]
-}
-
-function saveFailure(message: string): EditFailure {
-  return { ok: false, error: { kind: 'save', message } }
-}
-
-async function replaceManifest(fs: Fs, url: URL, expected: Uint8Array | undefined, contents: Uint8Array<ArrayBuffer>) {
-  const temp = new URL(`.satori-config-${randomUUID()}.tmp`, url)
-  await fs.file(temp).write(contents, { mode: 0o600, exclusive: true })
-  let renamed = false
-  try {
-    // Do not overwrite a newer external edit while rolling ours back.
-    const current = await fs.file(url).bytes().catch(error => {
-      if (expected === undefined && error instanceof FsError && error.code === 'NotFound') return
-      throw error
-    })
-    if (current && (!expected || Buffer.compare(current, expected) !== 0)) return current
-    await fs.rename(temp, url)
-    renamed = true
-  } finally {
-    if (!renamed) await fs.remove(temp, { force: true })
-  }
-}
-
-async function withWriter<T>(
-  url: URL, options: { original?: Uint8Array<ArrayBuffer>, initial?: ConfigDeclaration[] },
-  run: (writer: ManifestWriter, entries: ConfigDeclaration[], read: () => Promise<Uint8Array<ArrayBuffer>>) => Promise<T>,
-) {
-  // Reuse Include's own YAML, grouping and edit semantics without activating a
-  // speculative plugin tree. A dispose-time retry can only touch memory.
-  const ctx = new Context()
-  let group: Fiber | undefined
-  ctx.registry.replace(Group, { Config: Group.Config, apply(scope) { group = scope.fiber } })
-  try {
-    const path = new URL(url.pathname.split('/').at(-1)!, 'memory:///')
-    const memory = await ctx.use(Fs)
-    await ctx.use(MemoryFs, options.original ? { files: { [path.href]: options.original } } : {})
-    const writer = await ctx.use(ManifestWriter, { path: path.href, initial: options.initial })
-    if (!writer || !memory) throw new Error('Could not mount the configuration writer.')
-    await group
-    const entries: ConfigDeclaration[] = group?.config ?? []
-    return await run(writer, entries, () => memory.file(path).bytes())
-  } finally {
-    await ctx.fiber.dispose()
-  }
-}
-
-export async function initializeManifest(fs: Fs, url: URL, initial: ConfigDeclaration[] | undefined, imports: PluginImports) {
-  const file = fs.file(url)
-  const original = await file.bytes().catch(error => {
-    if (error instanceof FsError && error.code === 'NotFound') return
-    throw error
-  })
-  if (!original) {
-    if (!initial) return
-    const declarations = await initializeGroups(initial, imports)
-    await withWriter(url, { initial: declarations }, async (_writer, _entries, read) => {
-      if (await replaceManifest(fs, url, undefined, await read())) {
-        throw new Error('Plugin configuration was created concurrently.')
+        return failure('Could not reload plugin configuration.')
+      } finally {
+        this.commits = undefined
+        for (const [spec, patch] of commits) this.commit(spec, patch)
       }
     })
-    return
   }
-  await withWriter(url, { original }, async (writer, entries, read) => {
-    const expanded = await initializeGroups(entries, imports)
-    if (expanded === entries) return
-    for (const [index, entry] of expanded.entries()) {
-      if (entry === entries[index]) continue
-      const { id, ...patch } = entry
-      writer.update(id!, patch)
-    }
-    await writer.finish()
-    const written = await read()
-    if (Buffer.compare(original, written) === 0 || await replaceManifest(fs, url, original, written)) {
-      throw new Error('Could not save the initial package groups.')
-    }
-  })
-}
-
-async function writeManifest(
-  fs: Fs, url: URL, edit: EditManifest,
-): Promise<EditFailure | { id?: string, saved: false } | { id: string, saved: true, matches: Edit['matches'], commit?: ManifestCommit }> {
-  const original = await fs.file(url).bytes().catch(() => undefined)
-  if (!original) return { saved: false }
-  return withWriter(url, { original }, async (writer, entries, read) => {
-    const result = await edit(writer, entries)
-    if ('ok' in result) return result
-    if (result.unchanged) return { id: result.id, saved: true, matches: result.matches }
-    try {
-      await writer.finish()
-      const written = await read()
-      if (Buffer.compare(original, written) === 0 || await replaceManifest(fs, url, original, written)) {
-        return { id: result.id, saved: false }
-      }
-      return { id: result.id, saved: true, matches: result.matches, commit: { original, written, entries } }
-    } catch {
-      return { id: result.id, saved: false }
-    }
-  })
 }
