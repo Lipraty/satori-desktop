@@ -1,22 +1,51 @@
+import { timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { clearInterval, setInterval } from 'node:timers'
 import type {} from '@cordisjs/server'
-import { encodeJson, evaluate, RpcError, runCall, type Rpc, type RpcInvoker } from '@satoriapp/rpc'
+import {
+  boundedResponse, decodeJson, decodeMultipart, encodeEvent, encodeFrame, encodeJson, evaluate, ndjsonHeartbeat, parseRpc,
+  RpcError, runCall, sseConnected, sseHeartbeat, type Rpc, type RpcInvoker, type RpcRequest,
+} from '@satoriapp/rpc'
 import { defineComponent } from 'cordis'
-import { MAX_BINARIES, MAX_BINARY_BYTES, MAX_FRAME_BYTES, MAX_METADATA_BYTES, MAX_MULTIPART_BYTES } from './wire.ts'
-
-interface RpcRequest {
-  route: string
-  payload: unknown
-}
+import { isLoopbackHost, MAX_BINARIES, MAX_BINARY_BYTES, MAX_FRAME_BYTES, MAX_METADATA_BYTES, MAX_MULTIPART_BYTES } from './wire.ts'
 
 interface Peer extends RpcInvoker {
   allowsEvent?(topic: string): boolean
 }
 
-interface HttpOptions {
+interface HttpTransportOptions {
   corsOrigin?: string
-  peer(request: IncomingMessage): Peer
+  token?: string
+  peer?: (request: IncomingMessage, rpc: Rpc) => Peer
+}
+
+export function isLocalAdmin(request: IncomingMessage, origin: URL | undefined) {
+  const { headers, socket } = request
+  return !!origin && isLoopbackHost(origin.hostname) && !!socket.remoteAddress && isLoopbackHost(socket.remoteAddress)
+    && (headers.origin === undefined || headers.origin === origin.origin)
+    && headers['sec-fetch-site'] !== 'cross-site'
+    && !Object.keys(headers).some(key => key === 'forwarded' || key === 'via' || key === 'x-real-ip' || key.startsWith('x-forwarded-'))
+}
+
+export function serverPeer(token?: string) {
+  if (token !== undefined && !/^[!-~]+$/.test(token)) throw new Error('Invalid RPC token.')
+  const expected = token && Buffer.from(`Bearer ${token}`)
+  return (request: IncomingMessage, rpc: RpcInvoker) => {
+    const origin = requestOrigin(request)
+    const { authorization } = request.headers
+    const address = request.socket.remoteAddress
+    const secure = origin?.protocol === 'https:' || !!address && isLoopbackHost(address)
+    const supplied = expected && secure && authorization && Buffer.from(authorization)
+    const peer = {
+      local: isLocalAdmin(request, origin),
+      crossOrigin: request.headers.origin !== undefined && request.headers.origin !== origin?.origin,
+      authenticated: !!expected && !!supplied && supplied.length === expected.length && timingSafeEqual(supplied, expected),
+    }
+    return {
+      invoke: (route: string, args: unknown[], controller?: AbortController) => rpc.invoke(route, args, controller, peer),
+      allowsEvent: (topic: string) => peer.local || !/^config[.-]|\.login\./.test(topic),
+    }
+  }
 }
 
 export function requestOrigin(request: IncomingMessage) {
@@ -26,12 +55,22 @@ export function requestOrigin(request: IncomingMessage) {
 }
 
 export function sendJson(response: ServerResponse, status: number, body: object) {
-  const data = JSON.stringify(body)
+  endJson(response, status, JSON.stringify(body))
+}
+
+function endJson(response: ServerResponse, status: number, data: string) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
   response.end(data)
 }
 
-function writeFrame(response: ServerResponse, frame: string): Promise<void> | undefined {
+function sendRpcError(response: ServerResponse, status: number, error: string) {
+  const data = encodeJson({ ok: false, error })
+  if (Buffer.byteLength(data) > MAX_FRAME_BYTES)
+    sendJson(response, status, { ok: false, error: 'RPC result is too large.' })
+  else endJson(response, status, data)
+}
+
+function writeResponse(response: ServerResponse, frame: string): Promise<void> | undefined {
   if (response.destroyed || response.writableEnded) throw new Error('RPC connection closed.')
   if (response.write(frame)) return
   const { promise, resolve, reject } = Promise.withResolvers<void>()
@@ -49,62 +88,12 @@ function writeFrame(response: ServerResponse, frame: string): Promise<void> | un
   return promise
 }
 
-function parseRpc(input: unknown): RpcRequest {
-  if (!input || typeof input !== 'object' || !('route' in input) || typeof input.route !== 'string' || !input.route)
-    throw new Error('Expected an RPC route name.')
-  return { route: input.route, payload: 'payload' in input ? input.payload : undefined }
+function drain(body: ReadableStream<Uint8Array<ArrayBuffer>>) {
+  // The client may disconnect before the discard completes.
+  void body.pipeTo(new WritableStream()).catch(() => {})
 }
 
-function invalidFiles(): never {
-  throw new Error('Invalid RPC binary envelope.')
-}
-
-async function decodeMultipart(form: FormData): Promise<RpcRequest> {
-  const metadata = form.getAll('rpc')
-  const paths = form.getAll('binaries')
-  if (metadata.length !== 1 || typeof metadata[0] !== 'string' || paths.length !== 1 || typeof paths[0] !== 'string')
-    invalidFiles()
-  if (Buffer.byteLength(metadata[0]) + Buffer.byteLength(paths[0]) > MAX_METADATA_BYTES)
-    throw new Error('RPC request body is too large.')
-  const input = parseRpc(JSON.parse(metadata[0]))
-  const pointers: unknown = JSON.parse(paths[0])
-  if (!Array.isArray(pointers) || !pointers.length || pointers.length > MAX_BINARIES) invalidFiles()
-  const files = new Map<string, File>()
-  let size = 0
-  for (const [key, value] of form) {
-    if (key === 'rpc' || key === 'binaries') continue
-    if (!(value instanceof File) || files.has(key)) invalidFiles()
-    size += value.size
-    files.set(key, value)
-  }
-  if (files.size !== pointers.length) invalidFiles()
-  if (size > MAX_BINARY_BYTES) throw new Error('RPC request body is too large.')
-  for (const [index, path] of pointers.entries()) {
-    const file = files.get(String(index))
-    if (!file || !Array.isArray(path) || path[0] !== 'payload' || !path.every(key => typeof key === 'string')) invalidFiles()
-    let target: unknown = input
-    for (const key of path.slice(0, -1)) {
-      if (!target || typeof target !== 'object' || !Object.hasOwn(target, key)) invalidFiles()
-      target = (target as Record<string, unknown>)[key]
-    }
-    const key = path[path.length - 1]
-    if (!target || typeof target !== 'object' || !Object.hasOwn(target, key) || (target as Record<string, unknown>)[key] !== null)
-      invalidFiles()
-    ;(target as Record<string, unknown>)[key] = await file.arrayBuffer()
-  }
-  return input
-}
-
-function drain(request: IncomingMessage, body?: ReadableStream<Uint8Array<ArrayBuffer>>) {
-  if (body) {
-    // The client may disconnect before the discard completes.
-    void body.pipeTo(new WritableStream()).catch(() => {})
-  } else {
-    request.resume()
-  }
-}
-
-async function readRpc(request: IncomingMessage, body?: ReadableStream<Uint8Array<ArrayBuffer>>): Promise<RpcRequest> {
+async function readRpc(request: IncomingMessage, body: ReadableStream<Uint8Array<ArrayBuffer>>): Promise<RpcRequest> {
   const contentType = request.headers['content-type'] ?? ''
   const mime = contentType.split(';', 1)[0].trim().toLowerCase()
   const multipart = mime === 'multipart/form-data'
@@ -112,27 +101,10 @@ async function readRpc(request: IncomingMessage, body?: ReadableStream<Uint8Arra
   const maxBytes = multipart ? MAX_MULTIPART_BYTES : MAX_METADATA_BYTES
   if (Number(request.headers['content-length']) > maxBytes) throw new Error('RPC request body is too large.')
 
-  async function* boundedChunks() {
-    const source = body ? body.values({ preventCancel: true }) : request.iterator({ destroyOnReturn: false })
-    let size = 0
-    for await (const value of source) {
-      const chunk: Uint8Array<ArrayBuffer> = value
-      size += chunk.byteLength
-      if (size > maxBytes) throw new Error('RPC request body is too large.')
-      yield chunk
-    }
-  }
-  const chunks = boundedChunks()
-  const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
-    async pull(controller) {
-      const { done, value } = await chunks.next()
-      if (done) controller.close()
-      else controller.enqueue(value)
-    },
-    async cancel() { await chunks.return(undefined) },
-  }, { highWaterMark: 0 })
-  const input = new Response(stream, { headers: { 'Content-Type': contentType } })
-  return multipart ? decodeMultipart(await input.formData()) : parseRpc(await input.json())
+  const input = boundedResponse(body, maxBytes, contentType)
+  return multipart
+    ? decodeMultipart(await input.formData(), MAX_METADATA_BYTES, MAX_BINARIES, MAX_BINARY_BYTES)
+    : parseRpc(decodeJson(await input.text()))
 }
 
 interface ActiveCall {
@@ -144,24 +116,24 @@ function heartbeat(response: ServerResponse, frame: string) {
   if (!response.destroyed && !response.writableEnded && !response.writableNeedDrain) response.write(frame)
 }
 
-export function createRpcHttpHandler({ peer, corsOrigin }: HttpOptions) {
+function createRpcHttpHandler(rpc: Rpc, { corsOrigin, token = process.env.SAD_ACCOUNT_TOKEN, peer = serverPeer(token) }: HttpTransportOptions) {
   const streams = new Map<ServerResponse, Peer>()
   const activeCalls = new Map<ServerResponse, ActiveCall>()
   const heartbeatTimer = setInterval(() => {
-    for (const response of streams.keys()) heartbeat(response, ': keepalive\n\n')
-    for (const [response, { streaming }] of activeCalls) if (streaming) heartbeat(response, '\n')
+    for (const response of streams.keys()) heartbeat(response, sseHeartbeat)
+    for (const [response, { streaming }] of activeCalls) if (streaming) heartbeat(response, ndjsonHeartbeat)
   }, 15_000)
   heartbeatTimer.unref()
 
-  async function handle(pathname: '/rpc' | '/rpc/events', request: IncomingMessage, response: ServerResponse, body?: ReadableStream<Uint8Array<ArrayBuffer>>) {
+  async function handle(pathname: '/rpc' | '/rpc/events', request: IncomingMessage, response: ServerResponse, body: ReadableStream<Uint8Array<ArrayBuffer>>) {
     const method = pathname === '/rpc' ? 'POST' : 'GET'
     const { origin } = request.headers
     const crossOrigin = origin !== undefined && origin !== requestOrigin(request)?.origin
     response.setHeader('Vary', 'Origin')
     if (crossOrigin) {
       if (origin === '*' || origin !== corsOrigin) {
-        drain(request, body)
-        sendJson(response, 403, { ok: false, error: 'Origin not allowed.' })
+        drain(body)
+        sendRpcError(response, 403, 'Origin not allowed.')
         return
       }
       response.setHeader('Access-Control-Allow-Origin', origin)
@@ -176,11 +148,11 @@ export function createRpcHttpHandler({ peer, corsOrigin }: HttpOptions) {
     }
     if (request.method !== method) {
       response.setHeader('Allow', method)
-      drain(request, body)
-      sendJson(response, 405, { ok: false, error: 'Method not allowed.' })
+      drain(body)
+      sendRpcError(response, 405, 'Method not allowed.')
       return
     }
-    const connection = peer(request)
+    const connection = peer(request, rpc)
     if (pathname === '/rpc/events') {
       response.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -189,7 +161,7 @@ export function createRpcHttpHandler({ peer, corsOrigin }: HttpOptions) {
       })
       streams.set(response, connection)
       response.once('close', () => streams.delete(response))
-      response.write(': connected\n\n')
+      response.write(sseConnected)
       return
     }
     const controller = new AbortController()
@@ -202,47 +174,29 @@ export function createRpcHttpHandler({ peer, corsOrigin }: HttpOptions) {
       try {
         input = await readRpc(request, body)
       } catch (error) {
-        drain(request, body)
+        drain(body)
         if (!response.destroyed)
-          sendJson(response, 400, { ok: false, error: error instanceof Error ? error.message : 'Invalid RPC request.' })
+          sendRpcError(response, 400, error instanceof Error ? error.message : 'Invalid RPC request.')
         return
       }
       const framed = request.headers.accept?.split(',').some(value =>
         value.split(';', 1)[0].trim().toLowerCase() === 'application/x-ndjson')
       if (framed) {
-        let status: number | undefined
-        let sent = false
         try {
-          for await (const frame of evaluate(connection, input.route, input.payload, controller, error => {
-            if (error instanceof RpcError) status = error.status
-          })) {
+          // A browser may resend a POST on a reused connection if it has
+          // received no response yet. Commit the stream before evaluation,
+          // including for an action that has no intermediate value.
+          response.writeHead(200, {
+            'Content-Type': 'application/x-ndjson; charset=utf-8',
+            'Cache-Control': 'no-store, no-transform',
+            'X-Accel-Buffering': 'no',
+          })
+          response.flushHeaders()
+          call.streaming = true
+          for await (const frame of evaluate(connection, input.route, input.args, controller)) {
             if (response.destroyed) break
-            if (!sent && frame.type === 'error' && status !== undefined) {
-              sendJson(response, status, { ok: false, error: frame.error })
-              return
-            }
-            let encoded: string
-            let invalid = false
-            try {
-              encoded = encodeJson(frame)!
-              if (Buffer.byteLength(encoded) > MAX_FRAME_BYTES) throw new Error('RPC frame is too large.')
-            } catch (error) {
-              invalid = true
-              controller.abort(error)
-              encoded = JSON.stringify({
-                seq: frame.seq, type: 'error', error: error instanceof Error ? error.message : 'RPC result is not JSON-compatible.',
-              })
-            }
-            if (!sent) {
-              response.writeHead(200, {
-                'Content-Type': 'application/x-ndjson; charset=utf-8',
-                'Cache-Control': 'no-store, no-transform',
-                'X-Accel-Buffering': 'no',
-              })
-              sent = true
-              call.streaming = frame.type === 'value'
-            }
-            const draining = writeFrame(response, encoded + '\n')
+            const { data, invalid } = encodeFrame(frame, MAX_FRAME_BYTES, controller)
+            const draining = writeResponse(response, data)
             if (draining) await draining
             if (invalid) break
           }
@@ -255,18 +209,16 @@ export function createRpcHttpHandler({ peer, corsOrigin }: HttpOptions) {
       }
 
       try {
-        const data = await runCall(connection, input.route, input.payload, controller)
+        const data = await runCall(connection, input.route, input.args, controller)
         if (!response.destroyed) {
           const json = encodeJson({ ok: true, data: data ?? null })!
           if (Buffer.byteLength(json) > MAX_FRAME_BYTES) throw new Error('RPC result is too large.')
-          response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
-          response.end(json)
+          endJson(response, 200, json)
         }
       } catch (error) {
         if (!response.destroyed) {
-          sendJson(response, error instanceof RpcError ? error.status : 500, {
-            ok: false, error: error instanceof Error ? error.message : 'RPC call failed.',
-          })
+          sendRpcError(response, error instanceof RpcError ? error.status : 500,
+            error instanceof Error ? error.message : 'RPC call failed.')
         }
       }
     } finally {
@@ -283,7 +235,7 @@ export function createRpcHttpHandler({ peer, corsOrigin }: HttpOptions) {
         response.destroy()
         continue
       }
-      response.write(frame ??= 'data: ' + encodeJson({ topic, payload }) + '\n\n')
+      response.write(frame ??= encodeEvent(topic, payload))
     }
   }
 
@@ -301,26 +253,18 @@ export function createRpcHttpHandler({ peer, corsOrigin }: HttpOptions) {
   return { handle, emit, close }
 }
 
-interface HttpTransportOptions {
-  corsOrigin?: string
-  peer?: (request: IncomingMessage, rpc: Rpc) => Peer
-}
-
 export default defineComponent({
   name: 'rpc-http',
   inject: ['rpc', 'std:server'],
-  *apply(ctx, { corsOrigin, peer }: HttpTransportOptions = {}) {
+  *apply(ctx, options: HttpTransportOptions = {}) {
     const rpc = ctx.rpc
-    const guest = { local: false, authenticated: false, crossOrigin: true }
-    const http = createRpcHttpHandler({ corsOrigin, peer: request => peer ? peer(request, rpc) : {
-      invoke: (route, payload, controller) => rpc.invoke(route, payload, controller, guest),
-    } })
+    const http = createRpcHttpHandler(rpc, options)
     yield http.close
     yield rpc.transport(http.emit)
     ctx.std.server.use(async (request, response, next) => {
       const path = request.path
       if (path !== '/rpc' && path !== '/rpc/events') return next()
-      await http.handle(path, request._req, response._res, request.body ?? undefined)
+      await http.handle(path, request._req, response._res, request.body!)
     })
   },
 })

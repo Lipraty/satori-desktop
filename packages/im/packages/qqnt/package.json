@@ -1,0 +1,44 @@
+{
+  "name": "@satoriapp/platform-qqnt",
+  "displayName": "QQNT",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ui": "./src/ui.ts"
+  },
+  "cordis": {
+    "adapter": true
+  },
+  "dependencies": {
+    "@cordisjs/fs": "2.0.0-rc.2",
+    "@cordisjs/spec": "1.0.0-rc.0",
+    "@satoriapp/adapter-crossgram-qqnt": "workspace:*",
+    "@satorijs/core": "^5.0.0-alpha.0",
+    "cordis": "4.0.0-rc.15"
+  },
+  "peerDependencies": {
+    "@satoriapp/config": "workspace:*",
+    "@satoriapp/rpc": "workspace:*",
+    "@satoriapp/ui": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@satoriapp/config": {
+      "optional": true
+    },
+    "@satoriapp/rpc": {
+      "optional": true
+    },
+    "@satoriapp/ui": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@cordisjs/http": "^2.0.0-rc.1",
+    "@satoriapp/config": "workspace:*",
+    "@satoriapp/rpc": "workspace:*",
+    "@satoriapp/ui": "workspace:*",
+    "vue": "^3.5.0"
+  }
+}

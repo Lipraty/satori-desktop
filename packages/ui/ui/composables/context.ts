@@ -8,7 +8,8 @@ export interface PageRegistration {
   readonly id?: string
   readonly path: string
   readonly title: string
-  readonly icon?: string
+  readonly icon?: VueComponent
+  readonly activeIcon?: VueComponent
   readonly placement?: 'top' | 'bottom'
   readonly order?: number
   /** Render your own panel and heading instead of the standard single-panel view. */
@@ -132,14 +133,16 @@ export const ScopedComponent = defineComponent({
   emits: ['failed'],
   setup(props, { emit, slots }) {
     provideContext(props.ctx)
-    const failed = shallowRef(false)
+    const failure = shallowRef<string>()
     onErrorCaptured(error => {
       props.ctx.logger.error('UI contribution failed: %o', error)
-      failed.value = true
+      // A failed setup can also throw while rendering its incomplete bindings.
+      failure.value ??= String(error)
       emit('failed')
       return false
     })
-    return () => failed.value ? null : h(props.component, props.bindings, slots)
+    return () => failure.value === undefined ? h(props.component, props.bindings, slots)
+      : import.meta.env.DEV ? h('pre', { role: 'alert', class: 'overflow-auto whitespace-pre-wrap text-destructive' }, failure.value) : null
   },
 })
 

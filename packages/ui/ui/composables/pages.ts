@@ -1,6 +1,6 @@
 import type { Context } from 'cordis'
 import { computed, defineComponent, h, inject, provide, shallowReactive, shallowRef, type ComputedRef, type InjectionKey, type VNode } from 'vue'
-import { RouterView, useRoute, type RouteLocationNormalizedLoaded, type Router } from 'vue-router'
+import { RouterView, useRoute, useRouter, type RouteLocationNormalizedLoaded, type Router } from 'vue-router'
 import { provideNavigation, ScopedComponent, type PageContribution, type PageRegistration, type VueComponent } from './context.ts'
 
 interface Page extends PageContribution {
@@ -17,20 +17,21 @@ const pagesKey: InjectionKey<ComputedRef<readonly Page[]>> = Symbol('satori:page
 const empty = { render: () => null }
 
 export function createPageRegistry(ctx: Context, router: Router) {
-  const paths = shallowReactive(new Map<string, { candidates: Set<Page>; removeRoute: () => void }>())
-  const pages = computed(() => [...paths.values()].map(group => group.candidates.values().next().value!).sort((a, b) =>
+  const paths = shallowReactive(new Map<string, Page[]>())
+  const pages = computed(() => Array.from(paths.values(), entries => entries[0]).sort((a, b) =>
     Number(a.placement === 'bottom') - Number(b.placement === 'bottom')
     || Number(a.order === undefined) - Number(b.order === undefined)
     || (a.order ?? 0) - (b.order ?? 0),
   ))
   const selection = shallowRef<{ path: string; props: Record<string, unknown> }>()
+  let navigation: Promise<unknown> | undefined
   let queued = false
   function rematch() {
     if (queued) return
     queued = true
     queueMicrotask(() => {
       queued = false
-      if (!ctx.fiber.isRunning) return
+      if (navigation || !ctx.fiber.isRunning) return
       const route = router.currentRoute.value
       if (router.resolve(route.fullPath).name !== route.name)
         void router.replace(route.fullPath).catch(error => ctx.logger.error(error))
@@ -39,39 +40,51 @@ export function createPageRegistry(ctx: Context, router: Router) {
 
   ctx.effect(() => router.addRoute({ path: '/:pathMatch(.*)*', component: empty }))
   ctx.effect(() => router.afterEach((to, _from, failure) => {
-    if (!failure && selection.value?.path !== to.fullPath) selection.value = undefined
+    if (failure) return
+    if (selection.value?.path !== to.fullPath) selection.value = undefined
+    rematch()
   }))
   ctx.provide('page', function (this: Context, registration: PageRegistration) {
     const owner = this
     return owner.effect(() => {
       const { path, component } = registration
+      const key = Symbol(path)
       const view = defineComponent({
-        setup: () => () => h(ScopedComponent, {
-          ctx: owner,
-          component,
-          bindings: selection.value?.path === router.currentRoute.value.fullPath ? selection.value?.props : undefined,
-        }),
+        setup: () => () => {
+          const route = router.currentRoute.value
+          return h(ScopedComponent, {
+            ctx: owner,
+            component,
+            // The outlet may already render a replacement while the current route still names its predecessor.
+            bindings: selection.value?.path === route.fullPath && router.resolve(route.fullPath).name === key ? selection.value.props : undefined,
+          })
+        },
       })
-      const page: Page = { ...registration, ctx: owner, key: Symbol(path), view }
-      let route = paths.get(path)
-      if (route) route.candidates.add(page)
-      else {
-        const removeRoute = router.addRoute({ path, name: page.key, component: view })
-        route = { candidates: new Set([page]), removeRoute }
-        paths.set(path, route)
+      const page: Page = { ...registration, ctx: owner, key, view }
+      const entries = paths.get(path) ?? shallowReactive<Page[]>([])
+      if (!entries.length) {
+        // Vue Router validates the path. Do not publish a page that cannot be routed to.
+        router.addRoute({ path, name: key, component: view })
+        entries.push(page)
+        paths.set(path, entries)
         rematch()
+      } else {
+        entries.push(page)
       }
       return () => {
-        const group = paths.get(path)!
-        const active = group.candidates.values().next().value === page
-        group.candidates.delete(page)
-        if (!active) return
-        group.removeRoute()
-        const next = group.candidates.values().next().value
+        const index = entries.indexOf(page)
+        if (index) {
+          entries.splice(index, 1)
+          return
+        }
+        router.removeRoute(page.key)
+        const next = entries[1]
         if (next) {
-          paths.set(path, { candidates: group.candidates,
-            removeRoute: router.addRoute({ path, name: next.key, component: next.view }) })
-        } else paths.delete(path)
+          router.addRoute({ path, name: next.key, component: next.view })
+          entries.shift()
+        } else {
+          paths.delete(path)
+        }
         rematch()
       }
     })
@@ -82,7 +95,13 @@ export function createPageRegistry(ctx: Context, router: Router) {
     provideNavigation((path, bindings) => {
       const to = router.resolve(path)
       selection.value = bindings ? { path: to.fullPath, props: bindings } : undefined
-      void router.push(to.fullPath).catch(error => ctx.logger.error(error))
+      const pending = router.push(to.fullPath)
+      navigation = pending
+      void pending.catch(error => ctx.logger.error(error)).finally(() => {
+        if (navigation !== pending) return
+        navigation = undefined
+        rematch()
+      })
     })
   }
 }
@@ -96,7 +115,12 @@ export function usePages() {
 export function useActivePage() {
   const pages = usePages()
   const route = useRoute()
-  return computed(() => pages.value.find(page => page.key === route.name) ?? pages.value[0])
+  const router = useRouter()
+  return computed(() => {
+    const available = pages.value
+    const name = router.resolve(route.fullPath).name
+    return available.find(page => page.key === name) ?? available[0]
+  })
 }
 
 export const PageOutlet = defineComponent({
@@ -107,7 +131,7 @@ export const PageOutlet = defineComponent({
       default: ({ Component, route }: { Component?: VNode; route: RouteLocationNormalizedLoaded }) => {
         const page = active.value
         if (!page) return slots.default?.()
-        return Component && route.name === page.key ? Component : h(page.view, { key: page.key })
+        return Component && route.name === page.key ? Component : h(page.view)
       },
     })
   },

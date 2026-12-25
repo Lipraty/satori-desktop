@@ -11,17 +11,17 @@
     path: im.sqlite
 - id: im
   name: '@satoriapp/im'
-- id: im-storage
-  name: '@satoriapp/im-storage'
+- id: storage
+  name: '@satoriapp/storage'
 
 - id: adapter-satori
   name: '@satorijs/adapter-satori'
   disabled: true
-- id: adapter-crossgram-qqnt
-  name: '@satoriapp/adapter-crossgram-qqnt'
+- id: platform-qqnt
+  name: '@satoriapp/platform-qqnt'
   disabled: true
-- id: remote
-  name: '@satoriapp/adapter-sap'
+- id: client
+  name: '@satoriapp/client'
   disabled: true
 
 - id: rpc
@@ -34,15 +34,13 @@
   disabled: !!js '!process.versions.electron'
 - id: rpc-http
   name: '@satoriapp/rpc-http'
-  disabled: true
+  disabled: !!js '!!process.versions.electron'
 - id: ui
   name: '@satoriapp/ui/server'
-  config:
-    http: false
 - id: chat
   name: '@satoriapp/chat'
-- id: qqnt-login
-  name: '@satoriapp/adapter-crossgram-qqnt/login'
+- id: platform-qqnt-ui
+  name: '@satoriapp/platform-qqnt/ui'
 
 - id: listener
   name: '@cordisjs/server'
@@ -57,5 +55,5 @@
     path: ''
     webhooks: []
 - id: sap
-  name: '@satoriapp/sap-server'
+  name: '@satoriapp/server'
   disabled: true

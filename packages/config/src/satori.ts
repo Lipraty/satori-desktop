@@ -29,5 +29,6 @@ function server(schema: Schema) {
 
 export const refinements = {
   '@satorijs/adapter-satori': { label: 'Satori Adapter', schema: gateway },
+  '@satoriapp/platform-satori': { label: 'Satori', adapter: true, schema: gateway },
   '@satorijs/plugin-server': { label: 'Satori Server', schema: server },
 }

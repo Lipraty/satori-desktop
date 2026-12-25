@@ -1,0 +1,17 @@
+{
+  "name": "@satoriapp/platform-im",
+  "displayName": "IM",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "cordis": {
+    "adapter": true
+  },
+  "dependencies": {
+    "@cordisjs/database": "^4.2.0",
+    "@satoriapp/protocol": "workspace:*",
+    "@satorijs/core": "^5.0.0-alpha.0",
+    "cordis": "4.0.0-rc.15"
+  }
+}

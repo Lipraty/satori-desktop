@@ -1,477 +1,331 @@
-import type { ChatMessage, MessageCreateParams, PendingChatMessage } from '../../shared/protocol.ts'
-import { computed, nextTick, onScopeDispose, ref, shallowReactive, shallowRef, watch, type Ref } from 'vue'
+import type { Universal } from '@satoriapp/protocol'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
+import { messageKey, sameMessage, type ConversationTarget, type MessageEvent } from '../../shared/protocol.ts'
 import type { ChatSessionContext } from './useChatSession.ts'
-
-export type TimelineMessage = ChatMessage | (PendingChatMessage & { error?: string })
-
-interface Outgoing {
-  conversationId: string
-  selfId: string
-  messages: Map<string, { candidate?: ChatMessage, changed?: ChatMessage | null }>
-  overflow: boolean
-}
-
-interface PageRequest {
-  changes?: Map<string, ChatMessage | undefined>
-  cancel?: () => void
-}
 
 const windowLimit = 200
 const pageLimit = 50
-const pendingLimit = 100
 
-function atBottom(list: HTMLDivElement) {
-  return list.scrollHeight - list.scrollTop - list.clientHeight <= 4
+type Mode = 'head' | 'before' | 'after' | 'around'
+interface Page {
+  cancel(): void
+  changes: MessageEvent[]
 }
 
-export function useChatTimeline({ rpc, actionError, isDisposed }: ChatSessionContext,
-  selectedId: Ref<string | undefined>, ready: () => boolean) {
-  const messages = ref<ChatMessage[]>([])
-  const newerCursor = ref<string | null>(null)
-  const temporary = shallowReactive(new Map<string, { conversation: string, message: PendingChatMessage & { error?: string } }>())
-  // Channel writes are serial. Only the visible tail can have an incoming preview.
-  const incoming = shallowRef<PendingChatMessage>()
-  const pendingRows = computed(() => {
-    const rows = [...temporary.values()].filter(item => item.conversation === selectedId.value).map(item => item.message)
-    if (incoming.value && newerCursor.value === null) rows.push(incoming.value)
-    return rows
-  })
-  const timeline = computed<readonly TimelineMessage[]>(() => {
-    const rows = messages.value
-    const local = pendingRows.value
-    if (!local.length) return rows
-    const merged: TimelineMessage[] = []
-    let index = 0
-    for (const row of rows) {
-      while (index < local.length && local[index].created_at <= row.created_at) merged.push(local[index++])
-      merged.push(row)
-    }
-    while (index < local.length) merged.push(local[index++])
-    return merged
-  })
-  const messageList = shallowRef<HTMLDivElement | null>(null)
-  const olderCursor = ref<string | null>(null)
-  const loading = ref(false)
+function compare(a: Universal.Message, b: Universal.Message) {
+  const x = BigInt(a.seq), y = BigInt(b.seq)
+  return x < y ? -1 : x > y ? 1 : 0
+}
+
+// Edits may be partial. An id can be reused after deletion; two known UIDs distinguish lifetimes.
+function apply(rows: Universal.Message[], { type, message }: MessageEvent, older?: string, newer?: string) {
+  const index = rows.findIndex(row => sameMessage(row, message))
+  const current = rows[index]
+  if (type === 'message-deleted') {
+    if (current) rows.splice(index, 1)
+  } else if (current) {
+    rows[index] = { ...current, ...message }
+  } else if (type === 'message-created') {
+    if (older !== undefined && BigInt(message.seq) < BigInt(older)) return
+    if (newer !== undefined && BigInt(message.seq) > BigInt(newer)) return
+    rows.push(message)
+  }
+}
+
+export function useChatTimeline({ im, actionError, isDisposed }: ChatSessionContext,
+  selectedId: Ref<string | undefined>, target: () => ConversationTarget | undefined,
+  ready: () => boolean, observing: Ref<number | undefined>) {
+  const messages = shallowRef<Universal.Message[]>([])
+  const older = ref<string>()
+  const newer = ref<string>()
+  const historyError = ref('')
+  const retry = shallowRef<() => void>()
   const deleting = ref(new Set<string>())
-  const headError = ref('')
-  const olderError = ref('')
-  const newerError = ref('')
-  const historyError = computed(() => headError.value || olderError.value || newerError.value)
-  const hasMore = computed(() => olderCursor.value !== null || !!headError.value || !!olderError.value)
-  const hasNewer = computed(() => newerCursor.value !== null)
-  let readThrough: bigint | undefined
-  const pendingReads = new Map<string, string>()
-  let loaded = false
-  let loadedOlder = false
-  let gap: { through: bigint, resume: string | null } | undefined
-  let refreshPending = false
-  let pageRequest: PageRequest | undefined
-  let outgoing: Outgoing | undefined
-  let releaseSend: (() => void) | undefined
-  onScopeDispose(() => {
-    pageRequest?.cancel?.()
-    releaseSend?.()
+  const request = shallowRef<Page>()
+  const subscribed = ref(false)
+  const loading = computed(() => !!request.value || !!selectedId.value && !subscribed.value && !historyError.value)
+  const hasMore = computed(() => older.value !== undefined || !!retry.value)
+  const hasNewer = computed(() => newer.value !== undefined)
+  const gaps = computed(() => {
+    const result = new Set<string>()
+    const rows = messages.value
+    for (let i = 1; i < rows.length; i++) {
+      if (rows[i - 1].syncFlag & 2 || rows[i].syncFlag & 1) result.add(messageKey(rows[i]))
+    }
+    return result
   })
 
-  function position(rows: readonly ChatMessage[], seq: bigint) {
-    let start = 0
-    let end = rows.length
-    while (start < end) {
-      const mid = (start + end) >>> 1
-      if (BigInt(rows[mid].seq) < seq) start = mid + 1
-      else end = mid
-    }
-    return start
+  const messageList = shallowRef<HTMLDivElement | null>(null)
+  const floatingRegion = shallowRef<HTMLElement | null>(null)
+  let follow = true
+  let anchor: { node: HTMLElement, offset: number } | undefined
+  let position: string | undefined
+  let read: string | undefined
+  let frame = 0
+
+  function visibleBottom(list: HTMLElement) {
+    return floatingRegion.value?.getBoundingClientRect().top ?? list.getBoundingClientRect().bottom
   }
 
-  function upsert(message: ChatMessage) {
-    const rows = messages.value
-    const index = position(rows, BigInt(message.seq))
-    const known = rows[index]
-    if (known?.uid === message.uid) {
-      if ((known.updated_at ?? 0) > (message.updated_at ?? 0)) return
-      rows[index] = message
-    } else {
-      rows.splice(index, 0, message)
-    }
-  }
-
-  function touchPage(uid: string, message: ChatMessage | undefined) {
-    const request = pageRequest
-    if (!request?.changes) return
-    const changes = request.changes
-    if (!changes.has(uid) && changes.size >= windowLimit) {
-      request.changes = undefined
+  function markRead() {
+    const list = messageList.value
+    const address = target()
+    if (!list?.clientHeight || !address || !subscribed.value || document.hidden || !document.hasFocus()) return
+    const bottom = visibleBottom(list), top = list.getBoundingClientRect().top
+    const nodes = list.querySelectorAll<HTMLElement>('[data-message-seq]')
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const node = nodes[i]
+      const box = node.getBoundingClientRect()
+      if (box.bottom > bottom || box.bottom <= top) continue
+      const seq = node.dataset.messageSeq!
+      if (BigInt(seq) <= BigInt(read ?? -1) || BigInt(seq) <= BigInt(address.channel.read ?? -1)) return
+      const id = selectedId.value
+      read = seq
+      im.login(address.login).readMessage(address.channel.id, seq).catch(error => {
+        if (isDisposed() || selectedId.value !== id || read !== seq) return
+        read = undefined
+        actionError.value = String(error)
+      })
       return
     }
-    changes.set(uid, message)
   }
 
-  function recordOutgoing(attempt: Outgoing, uid: string, message: ChatMessage | undefined, change = false) {
-    let row = attempt.messages.get(uid)
-    if (!row) {
-      if (attempt.messages.size >= windowLimit) {
-        attempt.overflow = true
-        attempt.messages.delete(attempt.messages.keys().next().value!)
+  function scheduleRead() {
+    cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(markRead)
+  }
+
+  function remember(list: HTMLDivElement) {
+    follow = !hasNewer.value && list.scrollHeight - list.scrollTop - list.clientHeight <= 4
+    const top = list.getBoundingClientRect().top
+    anchor = undefined
+    if (!follow) {
+      for (const node of list.querySelectorAll<HTMLElement>('[data-scroll-anchor]')) {
+        const box = node.getBoundingClientRect()
+        if (box.bottom <= top) continue
+        anchor = { node, offset: box.top - top }
+        break
       }
-      attempt.messages.set(uid, row = {})
     }
-    if (change) row.changed = message ?? null
-    else row.candidate = message
-  }
-
-  function discardGap() {
-    if (!gap) return false
-    const rows = messages.value
-    const boundary = position(rows, gap.through + 1n)
-    if (!boundary) return false
-    rows.splice(boundary)
-    olderCursor.value = gap.resume
-    gap = undefined
-    return true
-  }
-
-  function trimWindow(keep: 'older' | 'newer') {
-    const rows = messages.value
-    if (rows.length <= windowLimit) return
-    if (discardGap() || keep === 'older') {
-      rows.splice(windowLimit)
-      newerCursor.value = rows.at(-1)?.seq ?? null
-    } else {
-      rows.splice(0, rows.length - windowLimit)
-      olderCursor.value = rows[0]?.seq ?? null
-    }
-  }
-
-  function hold(conversationId: string, message: ChatMessage) {
-    const attempt = outgoing
-    if (attempt?.conversationId !== conversationId || attempt.selfId !== message.user.id) return false
-    const seq = BigInt(message.seq)
-    if (conversationId === selectedId.value && messages.value[position(messages.value, seq)]?.uid === message.uid) return false
-    // Without a platform ID on the pending value, don't guess which own echo belongs
-    // to this send. Hold new candidates until confirmation supplies their identities.
-    recordOutgoing(attempt, message.uid, message)
-    return true
-  }
-
-  function remove(uid: string) {
-    touchPage(uid, undefined)
-    const index = messages.value.findIndex(message => message.uid === uid)
-    if (index !== -1) messages.value.splice(index, 1)
-  }
-
-  // Keep just the highest requested watermark while this channel's write is pending.
-  async function markLatestRead(conversation_id: string) {
-    if (isDisposed() || conversation_id !== selectedId.value || gap) return
-    const latest = messages.value.at(-1)
-    if (!latest) return
-    const seq = BigInt(latest.seq)
-    if (readThrough !== undefined && readThrough >= seq) return
-    const pending = pendingReads.get(conversation_id)
-    if (pending && BigInt(pending) >= seq) return
-    pendingReads.set(conversation_id, latest.seq)
-    if (pending) return
-    try {
-      let target = latest.seq
-      while (!isDisposed()) {
-        await rpc.call('message.read', { conversation_id, seq: target })
-        if (conversation_id === selectedId.value) readThrough = BigInt(target)
-        const next = pendingReads.get(conversation_id)!
-        if (next === target) break
-        target = next
-      }
-    } catch (cause) {
-      if (!isDisposed() && conversation_id === selectedId.value) actionError.value = String(cause)
-    } finally {
-      pendingReads.delete(conversation_id)
-    }
+    scheduleRead()
   }
 
   function onScroll() {
-    if (selectedId.value && messageList.value && atBottom(messageList.value)) markLatestRead(selectedId.value)
-  }
-
-  function followBottom(conversation_id: string, force = false) {
     const list = messageList.value
-    if (!list || !force && !atBottom(list)) return
-    const rows = messages.value
-    void nextTick(() => {
-      if (isDisposed() || rows !== messages.value || list !== messageList.value) return
-      list.scrollTop = list.scrollHeight
-      markLatestRead(conversation_id)
-    })
+    if (list?.clientHeight) remember(list)
   }
 
-  function receivePreview(conversation_id: string, message?: PendingChatMessage) {
-    if (conversation_id !== selectedId.value) return
-    if (message) {
-      if (newerCursor.value !== null || gap) return
-      followBottom(conversation_id)
+  function restore() {
+    const list = messageList.value
+    if (!list?.clientHeight) return
+    if (position !== undefined && subscribed.value) return reveal(position)
+    if (follow) list.scrollTop = list.scrollHeight
+    else if (anchor && list.contains(anchor.node)) {
+      list.scrollTop += anchor.node.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.offset
     }
-    incoming.value = message
+    remember(list)
   }
 
-  function receiveCreated(conversation_id: string, message: ChatMessage) {
-    if (conversation_id === selectedId.value && incoming.value?.pending_id === message.id) incoming.value = undefined
-    if (message.dead) return receiveDeleted(conversation_id, message.uid)
-    if (conversation_id === selectedId.value) touchPage(message.uid, message)
-    if (hold(conversation_id, message) || conversation_id !== selectedId.value) return
-    const rows = messages.value
-    const first = rows[0]
-    const last = rows.at(-1)
-    const seq = BigInt(message.seq)
-    if (first && olderCursor.value !== null && seq < BigInt(first.seq)) return
-    if (last && seq > BigInt(last.seq)) {
-      if (newerCursor.value !== null) return
-      if (rows.length >= windowLimit && messageList.value && !atBottom(messageList.value)) {
-        discardGap()
-        newerCursor.value = rows.at(-1)?.seq ?? last.seq
-        return
-      }
-    }
-    followBottom(conversation_id)
-    upsert(message)
-    trimWindow('newer')
-  }
-
-  function receiveUpdated(conversation_id: string, message: ChatMessage) {
-    if (message.dead) return receiveDeleted(conversation_id, message.uid)
-    if (outgoing?.conversationId === conversation_id) recordOutgoing(outgoing, message.uid, message, true)
-    if (conversation_id !== selectedId.value) return
-    touchPage(message.uid, message)
-    const index = messages.value.findIndex(row => row.uid === message.uid)
-    if (index >= 0) messages.value[index] = message
-  }
-
-  function receiveDeleted(conversation_id: string, uid: string) {
-    if (outgoing?.conversationId === conversation_id) recordOutgoing(outgoing, uid, undefined, true)
-    if (conversation_id === selectedId.value) remove(uid)
-  }
-
-  async function sendOutgoing(params: MessageCreateParams, selfId: string, submitted: () => void) {
-    const { conversation_id } = params
-    if (temporary.size >= pendingLimit) throw new Error('Dismiss failed messages before sending more.')
-    const attempt: Outgoing = {
-      conversationId: conversation_id, selfId, messages: new Map(), overflow: false,
-    }
-    outgoing = attempt
-    let pending: PendingChatMessage | undefined
-    let error: string | undefined
-    try {
-      const call = rpc.call('message.create', params)
-      releaseSend = call.observe(value => {
-        if (isDisposed()) return
-        if ('pending_id' in value) {
-          pending = value
-          if (conversation_id === selectedId.value) {
-            if (hasNewer.value || gap) openHead(conversation_id)
-            followBottom(conversation_id, true)
-          }
-          temporary.set(value.pending_id, { conversation: conversation_id, message: value })
-          submitted()
-        } else if (!attempt.messages.get(value.uid)?.candidate) {
-          recordOutgoing(attempt, value.uid, value)
-        }
-      })
-      const confirmed = await call
-      if (!attempt.messages.get(confirmed.uid)?.candidate) recordOutgoing(attempt, confirmed.uid, confirmed)
-    } catch (cause) {
-      if (!pending) throw cause
-      error = cause instanceof Error ? cause.message : String(cause)
-    } finally {
-      releaseSend?.()
-      releaseSend = undefined
-      outgoing = undefined
-      if (!isDisposed()) {
-        if (conversation_id === selectedId.value) {
-          for (const { candidate, changed } of attempt.messages.values()) {
-            const current = changed === undefined ? candidate : changed
-            if (candidate && current) receiveCreated(conversation_id, current)
-          }
-        }
-        if (pending) {
-          if (error === undefined) temporary.delete(pending.pending_id)
-          else temporary.set(pending.pending_id, { conversation: conversation_id, message: { ...pending, error } })
-        }
-        if (attempt.overflow && conversation_id === selectedId.value) void loadPage(conversation_id, 'head')
-      }
-    }
-  }
-
-  function dismissPending(pendingId: string) {
-    if (temporary.get(pendingId)?.message.error !== undefined) temporary.delete(pendingId)
-  }
-
-  async function loadPage(conversation_id: string, mode: 'head' | 'older' | 'newer') {
-    if (pageRequest) {
-      if (mode === 'head') refreshPending = true
+  function reveal(seq: string) {
+    const list = messageList.value
+    // The Info tab keeps the timeline mounted but gives it no layout until it is shown.
+    if (!list?.clientHeight) {
+      position = seq
       return
     }
-    const touched: PageRequest = pageRequest = { changes: new Map() }
-    const cursor = mode === 'older' ? olderCursor.value ?? undefined : mode === 'newer' ? newerCursor.value ?? undefined : undefined
-    const newest = mode === 'head' && loaded ? messages.value.at(-1)?.seq : undefined
-    const issue = mode === 'head' ? headError : mode === 'older' ? olderError : newerError
-    loading.value = true
-    issue.value = ''
-    try {
-      const call = rpc.call('message.list', {
-        conversation_id, next: cursor, limit: pageLimit, ...(mode === 'newer' && { direction: 'after' as const }),
-      })
-      touched.cancel = () => call.cancel()
-      const { data, next, error } = await call
-      if (isDisposed() || pageRequest !== touched) return
-      const changes = touched.changes
-      if (!changes) {
-        pageRequest = undefined
-        loading.value = false
-        void loadPage(conversation_id, mode)
-        return
-      }
-      const list = messageList.value
-      const follow = !loaded || (list && atBottom(list))
-      const anchor = list && [...list.querySelectorAll<HTMLElement>('.message-row')]
-        .find(row => row.getBoundingClientRect().bottom > list.getBoundingClientRect().top)
-      const anchorTop = anchor?.getBoundingClientRect().top
-      const rows = messages.value
-      const page = data.flatMap(message => {
-        const current = changes.has(message.uid) ? changes.get(message.uid) : message
-        return current && !current.dead && (mode === 'older' || !hold(conversation_id, current)) ? [current] : []
-      })
-      const additions = page.reduce((count, message) =>
-        count + Number(rows[position(rows, BigInt(message.seq))]?.uid !== message.uid), 0)
-      if (mode === 'head' && loaded && rows.length && (newerCursor.value !== null || additions > windowLimit - rows.length)) {
-        if (page.some(message => BigInt(message.seq) > BigInt(rows.at(-1)!.seq))) {
-          discardGap()
-          newerCursor.value = rows.at(-1)?.seq ?? newerCursor.value
-        }
-        issue.value = error ?? ''
-        return
-      }
-      if (mode === 'head' && loaded && !error) {
-        const first = data.length ? BigInt(data[0].seq) : undefined
-        const present = new Set(page.map(message => message.uid))
-        for (let index = rows.length - 1; index >= 0; index--) {
-          const row = rows[index]
-          if ((first === undefined || BigInt(row.seq) >= first) && !present.has(row.uid) && !changes.has(row.uid)) {
-            rows.splice(index, 1)
-          }
-        }
-      }
-      if (page.length && (!rows.length || BigInt(page.at(-1)!.seq) < BigInt(rows[0].seq))) rows.unshift(...page)
-      else for (const message of page) upsert(message)
+    position = undefined
+    const node = list.querySelector<HTMLElement>(`[data-message-seq="${seq}"]`)
+    if (!node) return
+    node.scrollIntoView({ block: 'center' })
+    remember(list)
+    const bubble = node.querySelector<HTMLElement>('[role="group"]')
+    bubble?.focus({ preventScroll: true })
+    bubble?.animate([{ outline: '2px solid var(--primary)' }, { outline: '2px solid transparent' }], { duration: 1400 })
+  }
 
-      // A reconnect can miss more than a page. Follow the new cursor until
-      // it overlaps our old window, then continue where the user left off.
-      const start = data.length ? BigInt(data[0].seq) : undefined
-      if (mode === 'head' && !gap && newest && next !== null && start !== undefined && start > BigInt(newest)) {
-        incoming.value = undefined
-        gap = { through: BigInt(newest), resume: olderCursor.value }
+  watch([messageList, floatingRegion], ([list], _, cleanup) => {
+    if (!list) return
+    const observer = new ResizeObserver(restore)
+    observer.observe(list)
+    for (const child of list.children) observer.observe(child)
+    cleanup(() => observer.disconnect())
+  }, { flush: 'post' })
+  window.addEventListener('focus', scheduleRead)
+  document.addEventListener('visibilitychange', scheduleRead)
+  onScopeDispose(() => {
+    window.removeEventListener('focus', scheduleRead)
+    document.removeEventListener('visibilitychange', scheduleRead)
+    cancelAnimationFrame(frame)
+  })
+
+  function commit(rows: Universal.Message[], changes: MessageEvent[], keepOlder: boolean) {
+    for (const event of changes) apply(rows, event, older.value, newer.value)
+    if (changes.length) rows.sort(compare)
+    if (rows.length > windowLimit) {
+      rows.splice(keepOlder ? windowLimit : 0, rows.length - windowLimit)
+      if (keepOlder) newer.value = rows.at(-1)!.seq
+      else older.value = rows[0].seq
+    }
+    messages.value = rows
+  }
+
+  function receive(events: MessageEvent[]) {
+    request.value?.changes.push(...events)
+    commit(messages.value.slice(), events, !follow)
+    void nextTick(restore)
+  }
+
+  function cancelPage() {
+    request.value?.cancel()
+    request.value = undefined
+  }
+
+  async function load(mode: Mode, cursor?: string, reconnect = false) {
+    const address = target()
+    if (!address || !subscribed.value || request.value) return
+    historyError.value = ''
+    retry.value = undefined
+    const call = im.login(address.login).getMessageList(address.channel.id, cursor, mode === 'head' ? 'before' : mode,
+      reconnect ? Math.max(pageLimit, messages.value.length) : pageLimit, 'asc')
+    const page: Page = { changes: [], cancel: () => call.cancel() }
+    request.value = page
+    try {
+      const { data, next, prev } = await call
+      if (request.value !== page) return
+      if (mode === 'around' && !reconnect && !data.some(row => row.seq === cursor)) {
+        actionError.value = 'Original message unavailable.'
+        return
       }
-      if (mode === 'newer') {
-        newerCursor.value = next ?? (error ? cursor ?? null : null)
-        if (next === null && !error) {
-          for (const message of changes.values()) {
-            if (message && !message.dead && (!cursor || BigInt(message.seq) > BigInt(cursor)) &&
-                !hold(conversation_id, message)) upsert(message)
-          }
-        }
-      } else if (gap) {
-        if (error) {
-          olderCursor.value = next ?? cursor ?? olderCursor.value
-        } else if (next !== null && (start === undefined || start > gap.through)) {
-          olderCursor.value = next
+      if (mode === 'before' || mode === 'after') {
+        const retained = messages.value.filter(row => !data.some(item => sameMessage(row, item)))
+        if (mode === 'before') {
+          data.push(...retained)
+          older.value = next
+          follow = false
         } else {
-          olderCursor.value = gap.resume
-          gap = undefined
+          data.unshift(...retained)
+          newer.value = next
         }
-      } else if (mode === 'older') {
-        olderCursor.value = next ?? (error ? cursor ?? null : null)
-        loadedOlder = true
-      } else if (!loadedOlder && !error) {
-        const oldest = rows[0]?.seq
-        if (!oldest || start === undefined || BigInt(oldest) >= start) olderCursor.value = next
+      } else {
+        older.value = next
+        newer.value = prev
+        if (mode === 'head') follow = true
       }
-      if (mode === 'head' && !loadedOlder) {
-        // A retry can target the specific gap instead of downloading the newest page again.
-        olderError.value = error && next ? error : ''
-        if (olderError.value) olderCursor.value = next
-      }
-      issue.value = mode === 'head' && !loadedOlder && olderError.value ? '' : error ?? ''
-      loaded = true
-      trimWindow(mode === 'older' ? 'older' : 'newer')
-      if (list) void nextTick(() => {
-        if (isDisposed() || rows !== messages.value || list !== messageList.value) return
-        if (mode !== 'older' && follow) {
-          list.scrollTop = list.scrollHeight
-          markLatestRead(conversation_id)
-        } else {
-          if (anchor?.isConnected && anchorTop !== undefined) list.scrollTop += anchor.getBoundingClientRect().top - anchorTop
-          if (atBottom(list)) markLatestRead(conversation_id)
-        }
-      })
+      // The stream is independent of pagination. A late response must not undo an edit or deletion.
+      commit(data, page.changes, mode === 'before')
+      await nextTick()
+      if (request.value !== page) return
+      if (mode === 'around' && !reconnect) reveal(cursor!)
+      else restore()
     } catch (cause) {
-      if (!isDisposed() && pageRequest === touched) issue.value = String(cause)
+      if (request.value !== page) return
+      historyError.value = String(cause)
+      retry.value = () => void load(mode, cursor, reconnect)
     } finally {
-      if (!isDisposed() && pageRequest === touched) {
-        pageRequest = undefined
-        loading.value = false
-        if (refreshPending) {
-          refreshPending = false
-          void loadPage(conversation_id, 'head')
-        }
-      }
+      if (request.value === page) request.value = undefined
     }
   }
 
   function loadOlder() {
-    if (selectedId.value && hasMore.value) void loadPage(selectedId.value, headError.value ? 'head' : 'older')
+    if (retry.value) retry.value()
+    else if (older.value !== undefined) void load('before', older.value)
   }
 
   function loadNewer() {
-    if (selectedId.value && hasNewer.value) void loadPage(selectedId.value, gap ? 'older' : 'newer')
+    if (newer.value !== undefined) void load('after', newer.value)
   }
 
-  function openHead(id?: string) {
-    incoming.value = undefined
-    messages.value = []
-    olderCursor.value = newerCursor.value = null
-    readThrough = undefined
-    loaded = loadedOlder = refreshPending = false
-    gap = undefined
-    const previousPage = pageRequest
-    pageRequest = undefined
-    previousPage?.cancel?.()
-    loading.value = false
-    actionError.value = headError.value = olderError.value = newerError.value = ''
-    if (id) void loadPage(id, 'head')
+  function showLatest() {
+    cancelPage()
+    position = undefined
+    void load('head')
   }
 
-  watch([selectedId, ready], ([id, ready], [previousId]) => {
-    if (id !== previousId) return openHead(id)
-    incoming.value = undefined
-    if (id && ready) void loadPage(id, 'head')
-    else if (!ready && pageRequest) {
-      pageRequest.cancel?.()
-      pageRequest = undefined
-      loading.value = refreshPending = false
+  function locate(seq: string) {
+    if (!/^\d+$/.test(seq)) {
+      actionError.value = 'Enter a decimal message position.'
+      return
     }
-  }, { immediate: true, flush: 'sync' })
+    actionError.value = ''
+    if (!subscribed.value) {
+      position = seq
+      return
+    }
+    cancelPage()
+    const row = messages.value.find(item => item.seq === seq)
+    if (row && !gaps.value.has(messageKey(row))) void nextTick(() => reveal(seq))
+    else void load('around', seq)
+  }
 
-  async function deleteMessage(message: ChatMessage, local: boolean) {
-    const conversation_id = selectedId.value
-    if (!conversation_id || deleting.value.has(message.uid)) return
-    deleting.value.add(message.uid)
+  watch(selectedId, () => {
+    cancelPage()
+    messages.value = []
+    deleting.value = new Set()
+    historyError.value = actionError.value = ''
+    position = older.value = newer.value = read = undefined
+    anchor = undefined
+    retry.value = undefined
+    follow = true
+    subscribed.value = false
+  }, { flush: 'sync' })
+
+  const revision = ref(0)
+  watch([selectedId, observing, revision], ([id, sn], _, cleanup) => {
+    const address = target()
+    if (!id || !address || sn === undefined) return
+    const call = im.login(address.login).watchMessages(address.channel.id)
+    const off = call.observe(batch => {
+      if (!batch) return
+      if (!subscribed.value) {
+        subscribed.value = true
+        if (position !== undefined) void load('around', position)
+        else if (!follow && messages.value.length) {
+          const middle = messages.value[Math.floor(messages.value.length / 2)]
+          void load('around', middle.seq, true)
+        } else void load('head', undefined, true)
+        position = undefined
+      }
+      if (batch.length) receive(batch)
+    }, error => {
+      subscribed.value = false
+      historyError.value = String(error)
+      retry.value = () => revision.value++
+    })
+    cleanup(() => {
+      off()
+      subscribed.value = false
+      cancelPage()
+    })
+  }, { immediate: true })
+
+  watch(ready, online => {
+    if (online && subscribed.value && !request.value && follow) void load('head', undefined, true)
+  })
+
+  async function deleteMessage(message: Universal.Message) {
+    const id = selectedId.value, address = target()
+    const key = messageKey(message)
+    const pending = deleting.value
+    if (!id || !address || message.id === undefined || pending.has(key)) return
+    pending.add(key)
     actionError.value = ''
     try {
-      await rpc.call(local ? 'message.hide' : 'message.delete', { conversation_id, message_id: message.id })
-      if (!isDisposed()) receiveDeleted(conversation_id, message.uid)
+      await im.login(address.login).deleteMessage(address.channel.id, message.id)
+      if (!isDisposed() && selectedId.value === id) receive([{ type: 'message-deleted', message }])
     } catch (cause) {
-      if (!isDisposed() && conversation_id === selectedId.value) actionError.value = String(cause)
+      if (!isDisposed() && selectedId.value === id) actionError.value = String(cause)
     } finally {
-      deleting.value.delete(message.uid)
+      pending.delete(key)
     }
   }
 
-  return { messages: timeline, messageList, hasMore, hasNewer, loading, deleting, historyError, onScroll, loadOlder, loadNewer,
-    deleteMessage, dismissPending, receivePreview, receiveCreated, receiveUpdated, receiveDeleted, sendOutgoing }
+  return { messages, gaps, messageList, floatingRegion, deleting, loading, historyError, hasMore, hasNewer, loadOlder, loadNewer,
+    showLatest, locate, onScroll, deleteMessage,
+    revealLatest() {
+      if (hasNewer.value) showLatest()
+      else {
+        follow = true
+        void nextTick(restore)
+      }
+    } }
 }

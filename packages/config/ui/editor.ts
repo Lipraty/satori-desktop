@@ -1,9 +1,26 @@
-import type { ConfigSchema, ConfigTreeEntry } from '../shared/protocol.ts'
+import { isMaskedSecret, type ConfigSchema, type ConfigTreeEntry } from '../shared/protocol.ts'
 
 export type ConfigDraft = Record<string, unknown>
 export type IsolateDraft = Record<string, boolean | string>
 
 export const emptyConfig: Readonly<ConfigDraft> = Object.freeze({})
+
+// An omitted object secret is restored by the host, but omitting an entire
+// array removes its entries. Keep secret-bearing arrays intact on reset.
+function keepSecrets(value: unknown): unknown {
+  if (isMaskedSecret(value)) return value
+  if (Array.isArray(value)) return value.some(item => keepSecrets(item) !== undefined) ? value : undefined
+  if (!value || typeof value !== 'object') return
+  const entries = Object.entries(value).flatMap(([key, item]) => {
+    const kept = keepSecrets(item)
+    return kept === undefined ? [] : [[key, kept]]
+  })
+  if (entries.length) return Object.fromEntries(entries)
+}
+
+export function resetConfig(entry: ConfigTreeEntry): ConfigDraft {
+  return (keepSecrets(entry.config) ?? emptyConfig) as ConfigDraft
+}
 
 // Form inputs temporarily use undefined to represent an unset JSON property.
 export function sameDraft(left: unknown, right: unknown): boolean {
@@ -57,11 +74,3 @@ export function filterEntries(children: ReadonlyMap<string | null, ConfigTreeEnt
   visit(null)
   return visible
 }
-
-export const pluginTones = {
-  active: 'success',
-  pending: 'warning',
-  loading: 'warning',
-  failed: 'danger',
-  stopped: undefined,
-} as const

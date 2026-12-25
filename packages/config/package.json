@@ -11,18 +11,31 @@
     "@cordisjs/spec": "1.0.0-rc.0",
     "cordis": "4.0.0-rc.15",
     "import-meta-resolve": "^4.2.0",
-    "schemastery": "^3.18.0"
+    "schemastery": "^3.18.0",
+    "yaml": "^2.9.0"
   },
   "peerDependencies": {
-    "@satoriapp/rpc": "workspace:*"
+    "@satoriapp/rpc": "workspace:*",
+    "@satoriapp/storage": "workspace:*",
+    "@satoriapp/ui": "workspace:*"
   },
   "peerDependenciesMeta": {
     "@satoriapp/rpc": {
       "optional": true
+    },
+    "@satoriapp/storage": {
+      "optional": true
+    },
+    "@satoriapp/ui": {
+      "optional": true
     }
   },
   "devDependencies": {
+    "@iconify-prerendered/vue-fluent": "^0.28.1753510877",
+    "@lucide/vue": "^1.92.0",
+    "@satoriapp/element": "workspace:*",
     "@satoriapp/rpc": "workspace:*",
+    "@satoriapp/storage": "workspace:*",
     "@satoriapp/ui": "workspace:*",
     "@satorijs/core": "^5.0.0-alpha.0",
     "reka-ui": "^2.9.2",

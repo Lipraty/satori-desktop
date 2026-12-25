@@ -2,39 +2,42 @@ import { accessSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type {} from '@satoriapp/electron'
-import type {} from '@satoriapp/protocol'
 import { RpcError, type RpcPeer } from '@satoriapp/rpc'
 import type {} from '@satoriapp/rpc-ipc'
 import type { Context } from 'cordis'
 import type { BrowserWindow, WebContents, WebFrameMain } from 'electron'
 import { DESKTOP_CONNECT_CHANNEL, DESKTOP_PORT_CHANNEL } from '../../shared/ipc.ts'
 import { webRoot, type UI } from '../index.ts'
-import { createMediaProtocolHandler } from './media.ts'
-import { MEDIA_SCHEME, UI_DOCUMENT, UI_SCHEME } from './schemes.ts'
+import { readMedia } from '../media.ts'
+import { MEDIA_BASE, MEDIA_SCHEME, UI_DOCUMENT, UI_HOST, UI_SCHEME } from './schemes.ts'
 import { createUiProtocolHandler } from './ui.ts'
 
 const preload = fileURLToPath(new URL('../../dist/preload.cjs', import.meta.url))
 
-export function mountElectron(ctx: Context, ui: UI) {
+export async function mountElectron(ctx: Context, ui: UI, dev = false) {
   accessSync(preload)
-  accessSync(join(webRoot, 'index.html'))
+  // Packaged projects ship the static renderer, not Vite or its development plugins.
+  const renderer = dev
+    ? await import('../../build/desktop.ts').then(({ createDesktopRenderer }) => createDesktopRenderer(ctx))
+    : webRoot
+  if (!dev) accessSync(join(webRoot, 'index.html'))
 
   const { app, dialog, ipc, protocol, shell, windows } = ctx.electron
   const { rpc, rpcIpc } = ctx
-  let media: ((request: Request) => Promise<Response>) | undefined
-  ctx.inject(['im'], scope => {
-    const lifetime = new AbortController()
-    const handler = createMediaProtocolHandler(scope, app.userData, lifetime.signal)
-    media = handler
-    return () => {
-      if (media === handler) media = undefined
-      lifetime.abort()
-    }
+  protocol.handle(UI_SCHEME, createUiProtocolHandler(protocol, renderer, pathname => ui.asset(pathname)))
+  protocol.handle(MEDIA_SCHEME, async request => {
+    if (!request.url.startsWith(MEDIA_BASE)) return new Response(null, { status: 404 })
+    if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 405 })
+    const origin = request.headers.get('origin')
+    const trusted = `${UI_SCHEME}://${UI_HOST}`
+    if (origin && origin !== trusted || request.referrer && !request.referrer.startsWith(trusted + '/'))
+      return new Response(null, { status: 403 })
+    const media = await readMedia(ctx, request.url.slice(MEDIA_BASE.length), request.headers.get('range'), request.signal)
+    media.headers.set('access-control-allow-origin', trusted)
+    if (request.method === 'GET') return media
+    await media.body?.cancel()
+    return new Response(null, media)
   })
-  protocol.handle(MEDIA_SCHEME, request => media?.(request) ?? new Response(null, {
-    status: 404, headers: { 'Access-Control-Allow-Origin': '*' },
-  }))
-  protocol.handle(UI_SCHEME, createUiProtocolHandler(protocol, webRoot, pathname => ui.asset(pathname)))
 
   let window: BrowserWindow | undefined
   let connection: { peer: RpcPeer, sender: WebContents, frame: WebFrameMain, detach: () => void } | undefined
@@ -63,12 +66,12 @@ export function mountElectron(ctx: Context, ui: UI) {
     const detach = rpcIpc.attach(port, peer)
     connection = { peer, sender, frame: senderFrame, detach }
   })
-  rpc.handle('native.pickFile', async (_payload, _signal, peer) => {
-    const result = await dialog.openFile(trustedSender(peer))
+  rpc.handle('native.pickFile', async function () {
+    const result = await dialog.openFile(trustedSender(this.peer))
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
-  rpc.handle('native.openExternal', (url, _signal, peer) => {
-    trustedSender(peer)
+  rpc.handle('native.openExternal', function (url) {
+    trustedSender(this.peer)
     return shell.openExternal(url)
   })
 

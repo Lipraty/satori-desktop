@@ -2,22 +2,28 @@ import type {} from '@satoriapp/rpc'
 import type {} from 'schemastery'
 
 export interface NetworkLogin {
+  readonly native?: boolean
   readonly adapter_id?: string
   readonly sn: number
   readonly platform: string
   readonly status: number
-  readonly user?: { readonly id: string, readonly name?: string }
+  readonly user?: { readonly id: string, readonly name?: string, readonly avatar?: string }
 }
+
+export type StorageStep = 'windows' | 'media'
+export type StorageAction = StorageStep | 'all'
+export type StorageResult = Partial<Record<StorageStep, 'ok' | 'failed' | 'unavailable'>>
 
 declare module '@satoriapp/rpc' {
   interface RpcRoutes {
     'config.snapshot': (params?: { watch?: boolean }) => Promise<ConfigTreeSnapshot>
     'config.create': (params: ConfigCreateParams) => Promise<ConfigMutationResult>
-    'config.update': (params: ConfigUpdateParams) => Promise<ConfigMutationResult>
+    'config.update': (params: ConfigUpdateParams & { base: string }) => Promise<ConfigMutationResult>
     'config.remove': (params: { id: string }) => Promise<ConfigMutationResult>
     'config.reload': (params: { id: string }) => Promise<ConfigMutationResult>
+    'config.storage': (params: { action: StorageAction }) => Promise<StorageResult>
     'adapter.logins': (params?: { watch?: boolean }) => Promise<NetworkLogin[]>
-    'network.snapshot': (params?: { watch?: boolean }) => Promise<ConfigTreeSnapshot>
+    'network.snapshot': (params?: { watch?: boolean }) => Promise<NetworkSnapshot>
     'network.update': (params: Pick<ConfigUpdateParams, 'id' | 'disabled' | 'config'>) => Promise<ConfigMutationResult>
     'network.create': (params: { id: string }) => Promise<ConfigMutationResult>
     'network.remove': (params: { id: string }) => Promise<ConfigMutationResult>
@@ -58,6 +64,7 @@ export interface ConfigSchema {
 
 export interface ConfigTreeEntry {
   readonly id: string
+  readonly base: string
   readonly parent: string | null
   readonly name: string
   readonly label?: string
@@ -78,9 +85,18 @@ export interface ConfigTreeEntry {
 }
 
 export interface ConfigTreeSnapshot {
+  readonly saveError?: string
   readonly entries: readonly ConfigTreeEntry[]
   readonly catalog: readonly CatalogPlugin[]
   readonly services: Readonly<Record<string, ConfigServiceInfo>>
+}
+
+export interface NetworkSnapshot extends Omit<ConfigTreeSnapshot, 'entries'> {
+  readonly entries: readonly (Omit<ConfigTreeEntry, 'base'> & {
+    readonly permissions: { readonly toggle: boolean, readonly remove: boolean, readonly qr: boolean }
+    /** Current runtime login serials, only for instances with QR access. */
+    readonly login_sns?: readonly number[]
+  })[]
 }
 
 export interface ConfigCreateParams {
@@ -102,7 +118,7 @@ export interface ConfigUpdateParams {
 
 export interface ConfigFailure {
   readonly ok: false
-  readonly error: { readonly kind: 'field' | 'save' | 'entry', readonly message: string, readonly path?: readonly string[] }
+  readonly error: { readonly kind: 'field' | 'save' | 'entry' | 'reload-required', readonly message: string, readonly path?: readonly string[] }
 }
 
 export type ConfigMutationResult = { readonly ok: true } | ConfigFailure

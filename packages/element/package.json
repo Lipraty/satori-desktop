@@ -5,11 +5,12 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./attributes": "./src/attributes.ts",
     "./browser": "./ui/MessageContent.vue"
   },
   "dependencies": {
     "@cordisjs/element": "^0.3.0",
-    "@satoriapp/protocol": "workspace:*"
+    "@satoriapp/im": "workspace:*"
   },
   "peerDependencies": {
     "@satoriapp/ui": "workspace:*",
@@ -24,6 +25,7 @@
     }
   },
   "devDependencies": {
+    "@lucide/vue": "^1.92.0",
     "@satoriapp/ui": "workspace:*",
     "vue": "^3.5.0"
   }

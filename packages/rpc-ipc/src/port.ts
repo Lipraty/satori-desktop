@@ -12,9 +12,8 @@ interface EmitterPort extends Port {
 }
 
 export type RpcPort = (Port & Pick<EventTarget, 'addEventListener' | 'removeEventListener'>) | EmitterPort
-export type Listener = (payload: unknown) => void
 
-export function listen(port: RpcPort, receive: Listener, disconnect: (error: Error) => void): () => void {
+export function listen(port: RpcPort, receive: (payload: unknown) => void, disconnect: (error: Error) => void): () => void {
   const onClose = () => disconnect(new Error('RPC message port closed.'))
   if ('addEventListener' in port) {
     const onMessage = (event: Event) => receive((event as MessageEvent<unknown>).data)
@@ -37,8 +36,4 @@ export function listen(port: RpcPort, receive: Listener, disconnect: (error: Err
     port.off('message', onMessage)
     port.off('close', onClose)
   }
-}
-
-export function isMessage(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object'
 }

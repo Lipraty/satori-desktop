@@ -1,87 +1,113 @@
-import type { ChannelSummary, ChatMessage, MessageCreateParams } from '../../shared/protocol.ts'
-import { computed, ref, shallowReactive, type Ref } from 'vue'
+import { author, type ConversationTarget } from '../../shared/protocol.ts'
+import type { Universal } from '@satoriapp/protocol'
+import { computed, onScopeDispose, shallowReactive, type Ref } from 'vue'
 import type { ChatSessionContext } from './useChatSession.ts'
 
-interface DraftFile { file: File }
 interface DraftReply { id: string, author: string, preview: string }
-interface ChatDraft { text: { content: string }, files: readonly DraftFile[], reply?: DraftReply }
+interface ChatDraft { text: string, files: readonly File[], reply?: DraftReply }
+export interface Submission { id: symbol, conversationId: string, snapshot: ChatDraft, error?: string }
 
-const emptyText = { content: '' }
-const emptyFiles: readonly DraftFile[] = []
+const emptyFiles: readonly File[] = []
 
-export function useChatDrafts({ actionError, isDisposed }: ChatSessionContext,
-  selectedId: Ref<string | undefined>, selected: Ref<ChannelSummary | undefined>, ready: () => boolean,
-  sendOutgoing: (params: MessageCreateParams, selfId: string, submitted: () => void) => Promise<void>) {
+export function useChatDrafts({ im, actionError, isDisposed }: ChatSessionContext,
+  selectedId: Ref<string | undefined>, target: () => ConversationTarget | undefined, ready: () => boolean, revealLatest: () => void) {
   const drafts = shallowReactive(new Map<string, ChatDraft>())
   const currentDraft = computed(() => selectedId.value ? drafts.get(selectedId.value) : undefined)
   const draft = computed({
-    get: () => currentDraft.value?.text.content ?? '',
-    set: (content: string) => {
-      if (selectedId.value) updateDraft(selectedId.value, { text: { content } })
+    get: () => currentDraft.value?.text ?? '',
+    set: (text: string) => {
+      if (selectedId.value) updateDraft(selectedId.value, { text })
     },
   })
-  const currentFiles = computed(() => currentDraft.value?.files ?? emptyFiles)
-  const attachments = computed(() => currentFiles.value.map(({ file }) => file))
+  const attachments = computed(() => currentDraft.value?.files ?? emptyFiles)
   const reply = computed(() => currentDraft.value?.reply)
-  const sending = ref(false)
+  const operations = shallowReactive(new Map<symbol, Submission>())
+  const active = new Map<symbol, { cancel(): void }>()
+  const submissions = computed(() => {
+    const visible: Submission[] = []
+    for (const operation of operations.values()) if (operation.conversationId === selectedId.value) visible.push(operation)
+    return visible
+  })
+  onScopeDispose(() => { for (const call of active.values()) call.cancel() })
 
   function updateDraft(conversation_id: string, changes: Partial<ChatDraft>) {
     const current = drafts.get(conversation_id)
-    const next: ChatDraft = { text: current?.text ?? emptyText, files: current?.files ?? emptyFiles, reply: current?.reply, ...changes }
-    if (next.text.content || next.files.length || next.reply) drafts.set(conversation_id, next)
+    const next: ChatDraft = { text: current?.text ?? '', files: current?.files ?? emptyFiles, reply: current?.reply, ...changes }
+    if (next.text || next.files.length || next.reply) drafts.set(conversation_id, next)
     else drafts.delete(conversation_id)
   }
 
   function addFiles(files: File[]) {
     const conversation_id = selectedId.value
     if (conversation_id && files.length) updateDraft(conversation_id, {
-      files: [...currentFiles.value, ...files.map(file => ({ file }))],
+      files: [...attachments.value, ...files],
     })
   }
 
   function removeFile(index: number) {
-    if (selectedId.value) updateDraft(selectedId.value, { files: currentFiles.value.filter((_, i) => i !== index) })
+    if (selectedId.value) updateDraft(selectedId.value, { files: attachments.value.filter((_, i) => i !== index) })
   }
 
-  function replyToMessage(message: ChatMessage, preview: string) {
-    if (selectedId.value) updateDraft(selectedId.value, { reply: { id: message.id, author: message.user.name || message.user.id, preview } })
+  function replyToMessage(message: Universal.Message, preview: string) {
+    if (!selectedId.value || message.id === undefined) return
+    updateDraft(selectedId.value, { reply: { id: message.id, author: author(message), preview } })
   }
 
   function clearReply() {
     if (selectedId.value) updateDraft(selectedId.value, { reply: undefined })
   }
 
-  async function send() {
-    const channel = selected.value
-    const snapshot = channel && drafts.get(channel.conversation_id)
-    if (!channel || !snapshot || !ready() || sending.value ||
-        (!snapshot.text.content.trim() && !snapshot.files.length)) return
-    const { conversation_id, self_id } = channel
+  function send() {
+    const id = selectedId.value
+    const snapshot = id && drafts.get(id)
+    const address = target()
+    if (!id || !snapshot || !address || !ready() || (!snapshot.text.trim() && !snapshot.files.length)) return
+    if (operations.size >= 100) {
+      actionError.value = 'Wait for sends to complete or dismiss unsuccessful sends before sending more.'
+      return
+    }
+    // Ownership of this snapshot transfers to the operation immediately. Later
+    // edits belong to a fresh draft, regardless of when the call completes.
+    drafts.delete(id)
+    void submit(id, address, snapshot)
+  }
+
+  function retrySend(id: symbol) {
+    const failure = operations.get(id)
+    const address = target()
+    if (!failure || failure.error === undefined || !address || !ready() || selectedId.value !== failure.conversationId) return
+    operations.delete(id)
+    void submit(failure.conversationId, address, failure.snapshot)
+  }
+
+  function dismissSend(id: symbol) {
+    if (operations.get(id)?.error !== undefined) operations.delete(id)
+  }
+
+  async function submit(conversationId: string, { login, channel }: ConversationTarget, snapshot: ChatDraft) {
+    const operation = { id: Symbol(), conversationId, snapshot }
+    operations.set(operation.id, operation)
+    revealLatest()
     const { text, files, reply } = snapshot
-    sending.value = true
     actionError.value = ''
     try {
-      const attachments = files.length ? await Promise.all(files.map(async ({ file }) => ({
-        name: file.name, mime_type: file.type || 'application/octet-stream', data: await file.arrayBuffer(),
+      const attachments = files.length ? await Promise.all(files.map(async file => ({
+        name: file.name, type: file.type, data: await file.arrayBuffer(),
       }))) : undefined
       if (isDisposed()) return
-      await sendOutgoing({
-        conversation_id, content: text.content, ...(reply && { reply_to: reply.id }), ...(attachments && { attachments }),
-      }, self_id, () => {
-        const current = drafts.get(conversation_id)
-        // Remove only the portions of the draft this send captured, not later edits or re-added files.
-        if (current) updateDraft(conversation_id, {
-          text: current.text === text ? emptyText : current.text,
-          files: files.length ? current.files.filter(file => !files.includes(file)) : current.files,
-          reply: current.reply === reply ? undefined : current.reply,
-        })
-      })
+      const call = im.login(login).createMessage(channel.id, text, reply?.id, attachments)
+      active.set(operation.id, call)
+      await call
+      operations.delete(operation.id)
     } catch (cause) {
-      if (!isDisposed() && conversation_id === selectedId.value) actionError.value = String(cause)
+      if (!isDisposed()) {
+        const error = cause instanceof Error ? cause.message : String(cause)
+        operations.set(operation.id, { ...operation, error })
+      }
     } finally {
-      sending.value = false
+      active.delete(operation.id)
     }
   }
 
-  return { draft, attachments, reply, sending, addFiles, removeFile, replyToMessage, clearReply, send }
+  return { draft, attachments, reply, submissions, addFiles, removeFile, replyToMessage, clearReply, send, retrySend, dismissSend }
 }

@@ -1,21 +1,25 @@
 <script setup lang="ts">
-import { usePages } from '@satoriapp/ui'
+import { ArrowRight, ChevronRight, FolderPlus, Network, Plus, Puzzle, Search } from '@lucide/vue'
+import { Alert, AlertDescription, Button, Dialog, DialogContent, DialogTitle, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Input, useNavigation, usePages } from '@satoriapp/ui'
 import { TreeItem, TreeRoot } from 'reka-ui'
-import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
+import type { ConfigTreeEntry } from '../../shared/protocol.ts'
 import { filterEntries } from '../editor.ts'
-import { useConfigTree } from '../useConfigEditor.ts'
+import type { ConfigTree } from '../useConfigEditor.ts'
 import PluginDetail from './PluginDetail.vue'
+import StatusDot from './StatusDot.vue'
 
-const editor = useConfigTree()
-const { rpc, retry, snapshot, snapshotError, mutationError, busy, selectedId, index, mutate, config } = editor
-const isolate = editor.drafts('isolate')
+const props = defineProps<{ editor: ConfigTree, selected?: ConfigTreeEntry }>()
+const emit = defineEmits<{ select: [id: string] }>()
+const { retry, snapshot, snapshotError, saveError, mutationError, busy, index, config, isolate } = props.editor
 const pages = usePages()
-const hasNetwork = computed(() => pages.value.some(page => page.id === 'network'))
+const navigate = useNavigation()
+const network = computed(() => pages.value.find(page => page.id === 'network'))
 const expanded = ref<string[]>([])
 const searchExpanded = ref<string[]>([])
 const search = ref('')
 const picker = shallowRef<{ parent?: string }>()
-const catalogPanel = useTemplateRef<HTMLElement>('catalog')
+const addButton = ref<InstanceType<typeof Button>>()
 const query = computed(() => search.value.trim().toLowerCase())
 const visible = computed(() => query.value ? filterEntries(index.value.children, query.value) : index.value.children)
 const treeExpansion = computed({
@@ -23,15 +27,11 @@ const treeExpansion = computed({
   set: value => { if (query.value) searchExpanded.value = value; else expanded.value = value },
 })
 watch(query, () => { searchExpanded.value = [...visible.value.keys()].filter(key => key !== null) })
-const selected = computed(() => index.value.byId.get(selectedId.value) ?? index.value.children.get(null)?.[0])
-const catalog = computed(() => snapshot.value?.catalog.filter(plugin => !plugin.adapter && plugin.name !== '@cordisjs/group') ?? [])
+const catalog = computed(() => snapshot.value?.catalog.filter(plugin => !plugin.adapter && !plugin.isGroup) ?? [])
 const pickerGroup = computed(() => picker.value?.parent ? index.value.byId.get(picker.value.parent) : undefined)
-watch(picker, value => { if (value) catalogPanel.value?.focus() }, { flush: 'post' })
 
-function create(name: string, isGroup = false, parent?: string) {
-  // For local creation, supply the ID so another client's edits cannot change the selection.
-  const id = `${isGroup ? 'group' : 'plugin'}-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`
-  return mutate(undefined, () => rpc.call('config.create', { name, id, parent, disabled: !isGroup }), () => {
+function create(name: string, isGroup: boolean, parent?: string) {
+  return props.editor.create(name, isGroup, parent, id => {
     picker.value = undefined
     search.value = ''
     if (parent) {
@@ -40,88 +40,96 @@ function create(name: string, isGroup = false, parent?: string) {
       for (let ancestor: string | null | undefined = parent; ancestor; ancestor = byId.get(ancestor)?.parent) groups.add(ancestor)
       expanded.value = [...groups]
     }
-    selectedId.value = id
+    emit('select', id)
   })
 }
 </script>
 
 <template>
-  <div v-if="snapshot && !snapshotError" class="config-editor">
-    <aside class="master-pane" aria-label="Plugin configuration tree">
-      <header class="master-header">
-        <h3>Config tree</h3>
-        <input v-model="search" class="fluent-input" type="search" aria-label="Search plugins" placeholder="Search plugins">
-        <div class="toolbar">
-          <button type="button" class="fluent-button fluent-button--brand" :disabled="busy" :aria-expanded="!!picker" @click="picker = {}">Add Plugin</button>
-          <button type="button" class="fluent-button" :disabled="busy" @click="create('@cordisjs/group', true)">Add Group</button>
+  <div v-if="snapshot && !snapshotError" class="grid h-full min-h-0 grid-cols-[minmax(260px,280px)_minmax(0,1fr)] max-[760px]:grid-cols-1 max-[760px]:grid-rows-[minmax(140px,38%)_minmax(0,1fr)]">
+    <aside class="flex min-h-0 min-w-0 flex-col border-r max-[760px]:border-r-0 max-[760px]:border-b" aria-label="My Plugins">
+      <header class="flex shrink-0 items-center gap-2 border-b p-3 max-[760px]:p-2">
+        <div class="relative min-w-0 flex-1">
+          <Search class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+          <Input v-model="search" class="rounded-full pl-9" type="search" aria-label="Search plugins" placeholder="Search plugins" />
         </div>
-        <section v-if="picker" ref="catalog" class="catalog" aria-label="Plugin catalog" tabindex="-1">
-          <div class="catalog-header">
-            <strong>{{ pickerGroup ? `Add to ${pickerGroup.label ?? pickerGroup.name}` : 'Plugin catalog' }}</strong>
-            <button type="button" class="fluent-button" :disabled="busy" @click="picker = undefined">Cancel</button>
-          </div>
-          <p v-if="!catalog.length" class="fluent-caption">No plugins are available to add.</p>
-          <ul v-else class="catalog-list">
+        <DropdownMenu :modal="false">
+          <DropdownMenuTrigger as-child>
+            <Button ref="addButton" type="button" variant="outline" size="icon" aria-label="Add" title="Add" :disabled="busy || !!saveError"><Plus /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" class="shadow-md">
+            <DropdownMenuItem :disabled="!!saveError" @select="picker = {}"><Puzzle />Add Plugin</DropdownMenuItem>
+            <DropdownMenuItem :disabled="!!saveError" @select="create('@cordisjs/group', true)"><FolderPlus />Add Group</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </header>
+      <div class="min-h-0 flex-1 overflow-y-auto p-1.5">
+        <Alert v-if="!picker && !saveError && mutationError && !mutationError.id" variant="destructive">
+          <AlertDescription>{{ mutationError.message }}</AlertDescription>
+        </Alert>
+        <TreeRoot
+          v-if="visible.get(null)?.length" v-slot="{ flattenItems }" v-model:expanded="treeExpansion"
+          aria-label="Configured plugins" :items="visible.get(null)" selection-behavior="replace"
+          :get-key="entry => entry.id" :get-children="entry => visible.get(entry.id)"
+          :model-value="selected" @update:model-value="emit('select', $event.id)"
+        >
+          <TreeItem
+            v-for="item in flattenItems" :key="item._id" v-slot="{ isExpanded }" v-bind="item.bind"
+            class="flex cursor-pointer items-center gap-2.5 rounded-lg py-1.5 pr-3 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-accent aria-selected:text-accent-foreground"
+            :style="{ paddingInlineStart: `${12 + (item.level - 1) * 16}px` }"
+          >
+            <StatusDot :state="item.value.state" class="mt-1.5 self-start" />
+            <span class="grid min-w-0 flex-1" :title="item.value.name">
+              <span class="truncate leading-5" :class="{ 'font-medium': item.value.isGroup }">{{ item.value.label ?? item.value.name }}</span>
+              <code class="truncate text-xs text-muted-foreground">{{ item.value.id }}</code>
+            </span>
+            <span v-if="item.value.adapter && network" class="text-xs text-muted-foreground">Network</span>
+            <span class="sr-only">{{ item.value.state }}</span>
+            <span v-if="config.values.has(item.value.id) || isolate.values.has(item.value.id)" class="size-1.5 shrink-0 rounded-full bg-primary dark:bg-chart-1" title="Unsaved changes">
+              <span class="sr-only">Unsaved changes</span>
+            </span>
+            <ChevronRight v-if="item.hasChildren" class="size-4 shrink-0 text-muted-foreground" :class="{ 'rotate-90': isExpanded }" aria-hidden="true" />
+          </TreeItem>
+        </TreeRoot>
+        <p v-else class="p-3 text-xs text-muted-foreground">{{ query ? 'No matching entries.' : 'No plugins or groups yet.' }}</p>
+      </div>
+      <Dialog :open="!!picker" @update:open="open => { if (!open) picker = undefined }">
+        <DialogContent :aria-describedby="undefined" @close-auto-focus.prevent="addButton?.$el.focus()">
+          <DialogTitle>{{ pickerGroup ? `Add to ${pickerGroup.label ?? pickerGroup.name}` : 'Add Plugin' }}</DialogTitle>
+          <Alert v-if="saveError || mutationError && !mutationError.id" variant="destructive"><AlertDescription>{{ saveError ?? mutationError?.message }}</AlertDescription></Alert>
+          <p v-if="!catalog.length" class="text-sm text-muted-foreground">No plugins are available to add.</p>
+          <ul v-else class="max-h-[60vh] overflow-y-auto" aria-label="Plugin catalog">
             <li v-for="plugin in catalog" :key="plugin.name">
-              <button type="button" class="catalog-option" :disabled="busy" @click="create(plugin.name, plugin.isGroup, picker?.parent)">
-                <strong>{{ plugin.label ?? plugin.name }}</strong>
-                <code v-if="plugin.label && plugin.label !== plugin.name">{{ plugin.name }}</code>
-                <span class="fluent-caption">{{ plugin.isGroup ? 'Plugin group' : plugin.provides.length ? `Provides ${plugin.provides.join(', ')}` : 'No provided services' }}</span>
-              </button>
+              <Button type="button" variant="ghost" class="h-auto min-h-9 w-full flex-col items-start gap-0.5 whitespace-normal rounded-lg px-2 py-1.5 text-left"
+                :disabled="busy || !!saveError" @click="create(plugin.name, false, picker?.parent)">
+                <strong class="break-all font-medium">{{ plugin.label ?? plugin.name }}</strong>
+                <code v-if="plugin.label && plugin.label !== plugin.name" class="break-all text-xs text-muted-foreground">{{ plugin.name }}</code>
+                <span class="text-xs text-muted-foreground">{{ plugin.provides.length ? `Provides ${plugin.provides.join(', ')}` : 'No provided services' }}</span>
+              </Button>
             </li>
           </ul>
-        </section>
-        <p v-if="mutationError && !mutationError.id" class="fluent-alert" role="alert">{{ mutationError.message }}</p>
-      </header>
-      <TreeRoot
-        v-if="visible.get(null)?.length" v-slot="{ flattenItems }" v-model:expanded="treeExpansion"
-        class="tree-list" aria-label="Configured plugins" :items="visible.get(null)"
-        selection-behavior="replace"
-        :get-key="entry => entry.id" :get-children="entry => visible.get(entry.id)"
-        :model-value="selected" @update:model-value="selectedId = $event.id"
-      >
-        <TreeItem
-          v-for="item in flattenItems" :key="item._id" v-slot="{ isExpanded }"
-          v-bind="item.bind" class="tree-row" :class="{ 'tree-group': item.value.isGroup }"
-          :style="{ '--tree-level': item.level - 1 }"
-        >
-          <span class="tree-chevron" aria-hidden="true">{{ item.hasChildren ? isExpanded ? '▾' : '▸' : '' }}</span>
-          <span class="status-dot" :data-state="item.value.state" aria-hidden="true" />
-          <span class="tree-text">
-            <span class="tree-label">{{ item.value.label ?? item.value.name }}</span>
-            <code class="fluent-caption tree-id">{{ item.value.id }}</code>
-          </span>
-          <span v-if="item.value.adapter && hasNetwork" class="fluent-caption">Network</span>
-          <span class="fluent-visually-hidden">{{ item.value.state }}</span>
-          <span v-if="config.dirty.value.has(item.value.id) || isolate.dirty.value.has(item.value.id)" class="dirty-dot" title="Unsaved changes">
-            <span class="fluent-visually-hidden">Unsaved changes</span>
-          </span>
-        </TreeItem>
-      </TreeRoot>
-      <p v-else class="tree-empty fluent-caption">{{ query ? 'No matching entries.' : 'No plugins or groups yet.' }}</p>
+        </DialogContent>
+      </Dialog>
     </aside>
-    <article v-if="selected?.adapter" class="adapter-notice" :aria-label="`${selected.label ?? selected.name} connection details`">
-      <h3>{{ selected.label ?? selected.name }}</h3>
-      <p class="fluent-caption"><code>{{ selected.id }}</code><span aria-hidden="true"> · </span><code>{{ selected.name }}</code></p>
-      <p>{{ hasNetwork ? 'Configure this connection in Network.' : 'Network is unavailable.' }}</p>
+    <article v-if="selected?.adapter" class="flex min-h-0 min-w-0 overflow-auto p-6 text-center" :aria-label="`${selected.label ?? selected.name} chat network`">
+      <div class="m-auto flex max-w-xs flex-col items-center">
+        <Network class="mb-4 size-9 text-primary" :stroke-width="1.5" aria-hidden="true" />
+        <h3 class="text-lg font-medium">Chat Network</h3>
+        <p class="mt-1 text-sm text-muted-foreground">
+          {{ network ? 'Manage your accounts and settings for this network.' : 'Network is unavailable.' }}
+        </p>
+        <Button v-if="network" type="button" class="mt-5" @click="navigate(network.path, { adapterId: selected.id })">
+          Go to Network <ArrowRight aria-hidden="true" />
+        </Button>
+      </div>
     </article>
     <PluginDetail v-else-if="selected" :key="`${selected.id}/${selected.name}`" :entry="selected" :editor="editor"
-      :services="snapshot.services" :isolate="isolate.values.get(selected.id) ?? selected.isolate"
-      :dirty-isolate="isolate.dirty.value.has(selected.id)" :child-count="index.children.get(selected.id)?.length ?? 0"
-      @add-plugin="parent => picker = { parent }" @update:isolate="isolate.update" @save-isolate="isolate.save" @discard-isolate="isolate.discard" />
-    <p v-else class="fluent-caption detail-empty">Select a plugin or group to inspect it.</p>
+      :services="snapshot.services" @add-plugin="parent => picker = { parent }" />
+    <p v-else class="p-3 text-xs text-muted-foreground">Select a plugin or group to inspect it.</p>
   </div>
-  <div v-else-if="snapshotError" class="snapshot-message">
-    <h3>Plugin management unavailable</h3>
-    <p class="fluent-alert" role="alert">{{ snapshotError }}</p>
-    <button type="button" class="fluent-button" :disabled="busy" @click="retry">Retry</button>
+  <div v-else-if="snapshotError" class="space-y-3 p-3">
+    <Alert variant="destructive"><AlertDescription>{{ snapshotError }}</AlertDescription></Alert>
+    <Button type="button" variant="outline" :disabled="busy" @click="retry">Retry</Button>
   </div>
-  <p v-else class="snapshot-message fluent-caption" role="status">Loading plugins…</p>
+  <p v-else class="p-3 text-xs text-muted-foreground" role="status">Loading plugins…</p>
 </template>
-
-<style scoped src="../editor.css"></style>
-<style scoped>
-.adapter-notice { min-width: 0; min-height: 0; overflow: auto; padding: 16px 18px; border: 1px solid var(--colorNeutralStroke2); border-radius: var(--borderRadiusLarge); background: var(--colorNeutralBackground2); }
-.adapter-notice h3 { margin: 0; font-size: var(--fontSizeBase500); line-height: var(--lineHeightBase500); overflow-wrap: anywhere; }
-.adapter-notice p { overflow-wrap: anywhere; }
-</style>

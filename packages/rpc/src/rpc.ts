@@ -16,6 +16,11 @@ export interface RpcPeer {
   readonly authenticated: boolean
 }
 
+export interface RpcContext {
+  readonly signal: AbortSignal
+  readonly peer: RpcPeer
+}
+
 export class RpcError extends Error {
   readonly status: number
 
@@ -29,20 +34,19 @@ export type RpcAccess = 'local' | 'authenticated'
 const localPeer: RpcPeer = Object.freeze({ local: true, crossOrigin: false, authenticated: false })
 
 interface Registration {
-  handle: (payload: unknown, signal: AbortSignal, peer: RpcPeer) => unknown
+  handle: (this: RpcContext, ...args: unknown[]) => unknown
   access?: RpcAccess
   removed: AbortController
 }
 
 type Publish = (topic: string, payload: unknown) => void
-type Route<K extends string> = K extends keyof RpcRoutes ? RpcRoutes[K] : (payload?: unknown) => unknown
+type Route<K extends string> = K extends keyof RpcRoutes ? RpcRoutes[K] : (...args: unknown[]) => unknown
 type Result<K extends string> = Awaited<ReturnType<Route<K>>>
 type Output<R> = R extends Iterator<unknown, infer T> | AsyncIterator<unknown, infer T> ? Awaited<T> : R
 type Progress<R> = R extends Iterator<infer T> | AsyncIterator<infer T> ? Awaited<T> : R
-type Handler<K extends string, P> = (
-  payload: K extends keyof RpcRoutes ? Parameters<Route<K>>[0] : P,
-  signal: AbortSignal,
-  peer: RpcPeer,
+type Handler<K extends string, A extends unknown[]> = (
+  this: RpcContext,
+  ...args: K extends keyof RpcRoutes ? Parameters<Route<K>> : A
 ) => ReturnType<Route<K>> | Result<K> | Generator<Progress<Result<K>>, Output<Result<K>>> | AsyncGenerator<Progress<Result<K>>, Output<Result<K>>>
 
 export class Rpc extends Service {
@@ -59,7 +63,7 @@ export class Rpc extends Service {
   }
 
   /** Raw dispatch for an evaluation driver, not a second application call. */
-  invoke(route: string, payload?: unknown, controller?: AbortController, peer = localPeer): unknown {
+  invoke(route: string, args: unknown[], controller?: AbortController, peer = localPeer): unknown {
     if (typeof route !== 'string') throw new TypeError('Expected an RPC route name.')
     const registration = this.handlers.get(route)
     if (!registration) throw new Error(`Unknown RPC route: ${route}`)
@@ -70,11 +74,11 @@ export class Rpc extends Service {
       registration.removed.signal.addEventListener('abort',
         () => controller.abort(new Error(`RPC route removed: ${route}`)), { once: true, signal: controller.signal })
     }
-    return registration.handle(payload, controller?.signal ?? new AbortController().signal, peer)
+    return registration.handle.apply({ signal: controller?.signal ?? new AbortController().signal, peer }, args)
   }
 
   call<K extends string>(route: K, ...args: Parameters<Route<K>>) {
-    return new RpcCall<Output<Result<K>>, Progress<Result<K>>>(this.link, route, args[0], this.ctx)
+    return new RpcCall<Output<Result<K>>, Progress<Result<K>>>(this.link, route, args, this.ctx)
   }
 
   on<K extends string>(topic: K, listener: (payload: K extends keyof RpcEvents ? RpcEvents[K] : unknown) => void) {
@@ -88,16 +92,10 @@ export class Rpc extends Service {
     })
   }
 
-  private publish(topic: string, payload: unknown) {
-    for (const send of this.transports) {
-      try { send(topic, payload) } catch (error) { this.ctx.logger.error(error) }
-    }
-  }
-
-  handle<K extends string, P = unknown>(route: K, handler: Handler<K, P>, access?: RpcAccess): () => void {
+  handle<K extends string, A extends unknown[]>(route: K, handler: Handler<K, A>, access?: RpcAccess): () => void {
     return this.ctx.effect(() => {
       if (this.handlers.has(route)) throw new Error(`RPC route already registered: ${route}`)
-      const registration: Registration = { handle: handler as Handler<string, unknown>, access, removed: new AbortController() }
+      const registration: Registration = { handle: handler as Registration['handle'], access, removed: new AbortController() }
       this.handlers.set(route, registration)
       return () => {
         if (this.handlers.get(route) !== registration) return
@@ -108,6 +106,8 @@ export class Rpc extends Service {
   }
 
   emit<K extends string>(topic: K, payload: K extends keyof RpcEvents ? RpcEvents[K] : unknown): void {
-    this.publish(topic, payload)
+    for (const send of this.transports) {
+      try { send(topic, payload) } catch (error) { this.ctx.logger.error(error) }
+    }
   }
 }

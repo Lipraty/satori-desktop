@@ -55,7 +55,7 @@ function convertManifest(manifest, edges) {
   return output
 }
 
-export async function collectLocal(project, installed) {
+export async function collectLocal(project, installed, packed) {
   const linked = new Map()
   const visited = new Map()
   const dependents = []
@@ -98,6 +98,12 @@ export async function collectLocal(project, installed) {
   const published = new Map()
   const selectors = new Map()
   for (const [item, name, target] of dependents) {
+    // Match the root resolution for packed upstreams, including equivalent
+    // version ranges not present when the Bundle was built.
+    if (packed.has(name)) {
+      selectors.set(name, name)
+      continue
+    }
     if (!target.local) continue
     if (!published.has(item)) published.set(item, convertManifest(item.manifest, item.edges))
     const manifest = published.get(item)

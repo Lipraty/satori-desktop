@@ -1,137 +1,184 @@
-import { randomUUID } from 'node:crypto'
-import { isDeepStrictEqual } from 'node:util'
-import { FsError, type Fs } from '@cordisjs/fs'
+import { createHmac, randomBytes } from 'node:crypto'
 import Include from '@cordisjs/include'
-import type { Spec, SpecConfig } from '@cordisjs/spec'
-import type { Context } from 'cordis'
+import { type Spec, validateSpecConfig, type SpecConfig } from '@cordisjs/spec'
+import type { Context, Fiber } from 'cordis'
+import { parseDocument, stringify, type YAMLMap, type YAMLSeq, type SchemaOptions } from 'yaml'
 import type { ConfigFailure, ConfigMutationResult } from '../shared/protocol.ts'
-import type { ConfigDeclaration } from './groups.ts'
-import type { PluginImports } from './imports.ts'
+import { groupName, nested, treeIndex } from './groups.ts'
 
-type Draft = ReturnType<typeof Include.draft>
-type EditResult = ConfigFailure | void
-export type EditManifest = (draft: Draft, entries: readonly ConfigDeclaration[]) => EditResult | Promise<EditResult>
+// Interpret the two tags supported by Include; this reader never writes YAML.
+function rawCollection(node: YAMLMap.Parsed | YAMLSeq.Parsed) {
+  const convert = node.toJSON.bind(node)
+  // Custom collection tags wrap their contents, including when aliased.
+  Object.defineProperty(node, 'toJSON', {
+    value(key: unknown, ctx?: Parameters<YAMLSeq['toJSON']>[1]) {
+      const result: { __rawValue?: unknown } = {}
+      ctx?.onCreate?.(result)
+      result.__rawValue = convert(key, ctx)
+      return result
+    },
+  })
+  return node
+}
+const customTags: NonNullable<SchemaOptions['customTags']> = [
+  { tag: 'tag:yaml.org,2002:js', resolve: (source: string) => ({ __jsExpr: source }) },
+  { tag: 'tag:yaml.org,2002:raw', collection: 'seq', resolve: rawCollection },
+  { tag: 'tag:yaml.org,2002:raw', collection: 'map', resolve: rawCollection },
+  { tag: 'tag:yaml.org,2002:raw', resolve: (source: string) => ({ __rawValue: source }) },
+]
+
+function readDeclarations(content: string, json: boolean): SpecConfig[] {
+  let data: unknown
+  if (json) data = JSON.parse(content)
+  else {
+    const document = parseDocument(content, { schema: 'core', customTags })
+    if (document.errors.length || document.warnings.length) throw new Error('Invalid configuration file.')
+    data = document.toJS()
+  }
+  const ids = new Set<string>()
+  function check(entries: unknown): entries is SpecConfig[] {
+    if (!Array.isArray(entries)) return false
+    for (const entry of entries) {
+      if (validateSpecConfig(entry).length || !entry.id || ids.has(entry.id)) return false
+      ids.add(entry.id)
+      if (entry.name === groupName && !check(nested(entry))) return false
+    }
+    return true
+  }
+  if (!check(data)) throw new Error('Invalid plugin declarations.')
+  return data
+}
 
 function failure(message: string): ConfigFailure {
   return { ok: false, error: { kind: 'save', message } }
 }
 
-async function read(fs: Fs, url: URL) {
-  try { return await fs.file(url).text() } catch (error) {
-    if (error instanceof FsError && error.code === 'NotFound') return undefined
-    throw error
-  }
-}
+const reload = 'The running project may already have changed. Further configuration saves are disabled until you reload the project. Do not retry this change.'
 
-// Compare immediately before replacement, including when rolling a failed activation back.
-async function replace(fs: Fs, url: URL, expected: string | undefined, contents: string) {
-  const temp = new URL(`.satori-config-${randomUUID()}.tmp`, url)
-  await fs.file(temp).write(contents, { mode: 0o600, exclusive: true })
-  let published = false
-  try {
-    if ((await read(fs, url)) !== expected) return false
-    await fs.rename(temp, url)
-    published = true
-    return true
-  } finally {
-    if (!published) await fs.remove(temp, { force: true })
-  }
-}
-
-export async function initializeManifest(ctx: Context, url: URL, initial: ConfigDeclaration[]) {
-  const fs = ctx.std.fs
-  if (await read(fs, url) !== undefined) return
-  const draft = Include.draft(ctx, url.href, initial)
-  if (!await replace(fs, url, undefined, draft.dump(initial))) throw new Error('Plugin configuration changed during initialization.')
-}
+type TreeIndex = ReturnType<typeof treeIndex>
+type Verify = (index: TreeIndex) => 'saved' | 'unsaved' | 'conflict'
+type Edit = () => Verify
 
 export class ConfigInclude extends Include {
-  private pending: Promise<unknown> = Promise.resolve()
-  private commits?: Map<Spec, Partial<SpecConfig>>
-  private rejected?: string
-  private readonly options: Include.Config & { imports: PluginImports, changed: () => void }
+  private disk?: { content: string, entries: SpecConfig[] }
+  private saving = Promise.resolve()
+  private blocked?: string
+  private readonly editKey = randomBytes(32)
+  private readonly editBases = new WeakMap<SpecConfig, string>()
+  private readonly fibers = new WeakMap<Spec, Fiber>()
+  declare protected config: Include.Config & { changed: (declarations: boolean) => void }
 
-  constructor(ctx: Context, options: Include.Config & { imports: PluginImports, changed: () => void }) {
+  constructor(ctx: Context, options: ConfigInclude['config']) {
     super(ctx, options)
-    this.options = options
-    ctx.effect(() => () => this.pending)
   }
 
-  // File notifications and editor operations must see the same committed revision.
-  private enqueue<T>(run: () => Promise<T>) {
-    const task = this.pending.then(run)
-    this.pending = task.catch(() => {})
-    return task
+  get declarations(): readonly SpecConfig[] { return this.disk?.entries ?? [] }
+  get saveError() { return this.blocked }
+
+  private blockSave(message: string): ConfigFailure {
+    if (!this.blocked) {
+      this.blocked = message
+      this.config.changed(false)
+    }
+    return { ok: false, error: { kind: 'reload-required', message: this.blocked } }
   }
 
-  refresh() {
-    return this.enqueue(async () => {
-      if (!this.ctx.fiber.isRunning) return
-      const source = await read(this.ctx.std.fs, this.url)
-      if (source === undefined || source === this.rejected) return
-      this.rejected = undefined
-      if (source === this.source) return
-      await this.reloadManifest()
-    }).catch(() => this.ctx.logger.error('Could not refresh plugin configuration.'))
+  // Include the original (not redacted) declaration without exposing its values
+  // or a digest that could be used to guess a low-entropy secret offline.
+  base(decl: SpecConfig): string {
+    let base = this.editBases.get(decl)
+    if (!base) {
+      const value = nested(decl) ? { ...decl, config: undefined } : decl
+      base = createHmac('sha256', this.editKey)
+        .update(stringify(value, { sortMapEntries: true })).digest('base64url')
+      this.editBases.set(decl, base)
+    }
+    return base
   }
 
-  private async reloadManifest() {
+  component(spec: Spec) { return this.fibers.get(spec) }
+
+  report(type: 'apply' | 'reload' | 'unload', fiber: Fiber, spec: Spec) {
+    super.report(type, fiber, spec)
+    if (type !== 'unload') this.fibers.set(spec, fiber)
+    else if (this.fibers.get(spec) === fiber) this.fibers.delete(spec)
+    this.config.changed(false)
+  }
+
+  async read() {
+    const content = await this.ctx.std.fs.file(this.url).text()
+    if (content === this.disk?.content) return this.disk
+    const entries = readDeclarations(content, this.url.pathname.endsWith('.json'))
+    const disk = this.disk = { content, entries }
+    this.config.changed(true)
+    return disk
+  }
+
+  async refresh() {
     await super.refresh()
-    await this.root
-    if (this.ctx.get('rpc') || this.ctx.get('accountPermissions')) await this.options.imports.prepareEntries(this.entries)
-    this.options.changed()
+    try { await this.read() }
+    catch { this.ctx.logger.warn('Could not read plugin configuration.') }
   }
 
   commit(spec: Spec, patch: Partial<SpecConfig>) {
-    if (this.commits) this.commits.set(spec, { ...this.commits.get(spec), ...patch })
-    else if (!this.rejected && this.ctx.fiber.isRunning) {
-      super.commit(spec, patch)
-      this.options.changed()
+    if (this.blocked) throw new Error(this.blocked)
+    super.commit(spec, patch)
+    void this.flush().then(() => this.read()).catch(() => this.ctx.logger.warn('Could not read plugin configuration.'))
+  }
+
+  // Serialize editors, validate against a disk snapshot, then let Include apply
+  // and write. Its journal may remain pending when a write fails; only the file
+  // itself establishes that the requested declaration has been saved.
+  save(prepare: (index: TreeIndex) => ConfigFailure | Edit | Promise<ConfigFailure | Edit>,
+    expected?: { id: string, base: string | undefined }): Promise<ConfigMutationResult> {
+    const matchesBase = ({ byId }: TreeIndex) => {
+      const decl = expected && byId.get(expected.id)
+      return decl && this.base(decl) === expected?.base
     }
-  }
-
-  mutate(operation: () => Promise<ConfigMutationResult> | ConfigMutationResult): Promise<ConfigMutationResult> {
-    return this.enqueue(async () => {
-      if (!this.ctx.fiber.isRunning) return failure('The plugin configuration is closed.')
-      try { return await operation() } catch { return failure('Could not change the plugin declaration.') }
-    })
-  }
-
-  save(edit: EditManifest) {
-    return this.mutate(async () => {
-      const fs = this.ctx.std.fs
-      const commits = this.commits = new Map<Spec, Partial<SpecConfig>>()
+    const conflict = 'The declaration changed since you started editing. Your draft is kept. Review the changes or cancel the draft before editing again.'
+    const task = this.saving.then(async (): Promise<ConfigMutationResult> => {
+      if (this.blocked) return this.blockSave(this.blocked)
       try {
         await this.flush()
-        const original = await fs.file(this.url).text()
-        const draft = Include.draft(this.ctx, this.url.href, original)
-        const { entries } = draft
-        const error = await edit(draft, entries)
-        if (error) return error
-        const unchanged = isDeepStrictEqual(entries, draft.entries)
-        const written = unchanged ? original : draft.dump(draft.entries)
-        if (!unchanged && !await replace(fs, this.url, original, written)) return failure('The configuration changed during editing.')
-        try {
-          await this.reloadManifest()
-          if (this.ctx.fiber.isRunning && this.source === written) {
-            this.rejected = undefined
-            return { ok: true }
-          }
-        } catch { /* A rejected refresh requires the same rollback as an unreadable file. */ }
-        commits.clear()
-        if (!unchanged) {
-          this.rejected = written
-          const restored = await replace(fs, this.url, written, original)
-          this.rejected = undefined
-          if (this.ctx.fiber.isRunning) await this.reloadManifest()
-          if (!restored) return failure('External configuration changes were kept.')
-          if (this.source !== original) return failure('Restored the file but could not reload the previous configuration.')
+        const previous = this.disk
+        let original = await this.read()
+        if (previous && previous.content !== original.content) {
+          await this.refresh()
+          // An editor with a declaration base can still proceed when the
+          // newly read changes concern a different declaration.
+          if (!expected) return failure('The configuration changed during editing.')
+          original = await this.read()
         }
-        return failure('Could not reload plugin configuration.')
-      } finally {
-        this.commits = undefined
-        for (const [spec, patch] of commits) this.commit(spec, patch)
+        const index = treeIndex(original.entries)
+        if (expected && !matchesBase(index)) return failure(conflict)
+        const edit = await prepare(index)
+        if (typeof edit !== 'function') return edit
+        if (!this.ctx.fiber.isRunning) return failure('The plugin configuration is closed.')
+        if (await this.ctx.std.fs.file(this.url).text() !== original.content) {
+          await this.refresh()
+          const latest = await this.read()
+          if (!expected) return failure('The configuration changed during editing.')
+          if (!matchesBase(treeIndex(latest.entries))) return failure(conflict)
+        }
+        const verify = edit()
+        let saved
+        try {
+          await this.flush()
+          saved = await this.read()
+        } catch {
+          // After an accepted edit, an unreadable file leaves persistence
+          // uncertain. Another edit could drain Include's pending writes.
+          return this.blockSave(`Could not confirm the configuration change was saved to disk. ${reload}`)
+        }
+        const outcome = verify(treeIndex(saved.entries))
+        if (outcome === 'saved') return { ok: true }
+        if (outcome === 'conflict') return failure(expected ? conflict : 'The configuration changed during editing.')
+        return this.blockSave(`The requested configuration change was not saved to disk. ${reload}`)
+      } catch {
+        return failure('Could not change the plugin declaration.')
       }
     })
+    this.saving = task.then(() => {})
+    return task
   }
 }

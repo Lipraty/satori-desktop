@@ -1,45 +1,58 @@
 <script setup lang="ts">
-import { useContext } from '@satoriapp/ui'
-import { computed, onMounted, ref, watch } from 'vue'
-import type { PersonLogin } from '../../shared/protocol.ts'
+import {
+  Alert, AlertDescription, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader,
+  DialogTitle, Input, NativeSelect, NativeSelectOption,
+} from '@satoriapp/ui'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { Universal } from '@satoriapp/protocol'
+import { accountLabel, loginKey, type ConversationTarget } from '../../shared/protocol.ts'
+import { useIM } from '../composables/useIM.ts'
 
-const props = defineProps<{ logins?: readonly PersonLogin[], accountError: string }>()
-const rpc = useContext().rpc
-const emit = defineEmits<{ close: [], created: [id: string], retry: [] }>()
-const dialog = ref<HTMLDialogElement | null>(null)
+const props = defineProps<{ logins?: readonly Universal.Login[], accountError: string }>()
+const im = useIM()
+const emit = defineEmits<{ close: [], created: [target: ConversationTarget], retry: [] }>()
+const open = ref(true)
+const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+const userInput = ref<{ $el: HTMLInputElement } | null>(null)
 const accounts = computed(() => props.accountError ? undefined :
-  props.logins?.filter(login => login.status === 1 && login.user?.id && login.platform))
-const accountSn = ref<number>()
+  props.logins?.filter(login => login.status === Universal.Status.ONLINE && login.features.includes('user.channel.create')))
+const accountId = ref<string>()
 watch(accounts, next => {
-  if (next && !next.some(login => login.sn === accountSn.value)) accountSn.value = next[0]?.sn
+  if (next && !next.some(login => loginKey(login) === accountId.value)) accountId.value = next[0] && loginKey(next[0])
 }, { immediate: true })
-const account = computed(() => accounts.value?.find(login => login.sn === accountSn.value))
+const account = computed(() => accounts.value?.find(login => loginKey(login) === accountId.value))
 const userId = ref('')
 const submitting = ref(false)
 const submitError = ref('')
 
-function accountLabel(login: PersonLogin) {
-  const { user, platform } = login
-  const label = `${user!.name || user!.id} (${user!.id}) · ${platform}`
-  return accounts.value?.some(item =>
-    item.sn !== login.sn && item.user?.id === user!.id &&
-    item.user?.name === user!.name && item.platform === platform,
-  ) ? `${label} — ${login.adapter} #${login.sn}` : label
+function setOpen(value: boolean) {
+  open.value = value
+  if (!value) emit('close')
 }
+
+function focusUserInput(event: Event) {
+  event.preventDefault()
+  userInput.value?.$el.focus()
+}
+
+function restoreFocus(event: Event) {
+  event.preventDefault()
+  previouslyFocused?.focus()
+}
+
+onBeforeUnmount(() => { open.value = false })
 
 async function createChat() {
   const selected = account.value
-  const user_id = userId.value.trim()
-  if (!selected || !user_id || submitting.value) return
+  const id = userId.value.trim()
+  if (!selected || !id || submitting.value) return
   submitting.value = true
   submitError.value = ''
   try {
-    const result = await rpc.call('user.channel.create', {
-      login: { sn: selected.sn }, body: { user_id },
-    })
-    if (dialog.value?.open) {
-      emit('created', result.conversation_id)
-      dialog.value.close()
+    const channel = await im.login(selected).createDirectChannel(id)
+    if (open.value) {
+      emit('created', { login: selected, channel, user: { id } })
+      setOpen(false)
     }
   } catch (cause) {
     submitError.value = String(cause)
@@ -48,62 +61,54 @@ async function createChat() {
   }
 }
 
-onMounted(() => dialog.value!.showModal())
 </script>
 
 <template>
-  <dialog ref="dialog" aria-labelledby="new-chat-title" @close="emit('close')">
-    <form @submit.prevent="createChat">
-      <h2 id="new-chat-title">New chat</h2>
-      <label class="field" for="new-chat-account">
-        Account
-        <select id="new-chat-account" v-model="accountSn" class="fluent-input" :disabled="!accounts?.length || submitting">
-          <option v-for="item in accounts" :key="item.sn" :value="item.sn">
-            {{ accountLabel(item) }}
-          </option>
-        </select>
-      </label>
-      <p v-if="!accounts && !accountError" class="fluent-caption" role="status">Loading accounts…</p>
-      <div v-else-if="accountError" class="account-error">
-        <p class="fluent-alert" role="alert">{{ accountError }}</p>
-        <button type="button" class="fluent-button" @click="emit('retry')">Retry accounts</button>
-      </div>
-      <p v-else-if="!accounts?.length" class="fluent-caption" role="status">
-        No connected accounts. Check your account connection or adapter.
-      </p>
-      <p v-if="submitting" class="fluent-caption" role="status">The request may finish if you close this window.</p>
-      <label class="field" for="new-chat-user">
-        User ID
-        <input id="new-chat-user" v-model="userId" class="fluent-input" autofocus autocomplete="off" spellcheck="false" :disabled="submitting">
-      </label>
-      <p v-if="submitError" class="fluent-alert" role="alert">{{ submitError }}</p>
-      <div class="actions">
-        <button type="button" class="fluent-button" @click="dialog!.close()">{{ submitting ? 'Close' : 'Cancel' }}</button>
-        <button type="submit" class="fluent-button fluent-button--brand" :disabled="!account || !userId.trim() || submitting">
-          {{ submitting ? 'Opening…' : 'Open chat' }}
-        </button>
-      </div>
-    </form>
-  </dialog>
+  <Dialog :open="open" @update:open="setOpen">
+    <DialogContent
+      class="max-h-[calc(100vh-24px)] w-[calc(100vw-24px)] gap-4 overflow-y-auto sm:max-w-[360px]"
+      @open-auto-focus="focusUserInput" @close-auto-focus="restoreFocus" @pointer-down-outside.prevent
+    >
+      <DialogHeader>
+        <DialogTitle>New chat</DialogTitle>
+        <DialogDescription class="sr-only">Open a direct chat with a user.</DialogDescription>
+      </DialogHeader>
+      <form class="grid gap-3" @submit.prevent="createChat">
+        <div class="grid min-w-0 gap-1">
+          <label for="new-chat-account">Account</label>
+          <NativeSelect
+            id="new-chat-account" :model-value="accountId" class="w-full" :disabled="!accounts?.length || submitting"
+            @update:model-value="accountId = String($event)"
+          >
+            <NativeSelectOption v-for="item in accounts" :key="loginKey(item)" :value="loginKey(item)">
+              {{ accountLabel(item) }}
+            </NativeSelectOption>
+          </NativeSelect>
+        </div>
+        <p v-if="!accounts && !accountError" class="text-xs text-muted-foreground" role="status">Loading accounts…</p>
+        <div v-else-if="accountError" class="grid justify-items-start gap-2">
+          <Alert variant="destructive"><AlertDescription class="break-words">{{ accountError }}</AlertDescription></Alert>
+          <Button type="button" variant="outline" @click="emit('retry')">Retry accounts</Button>
+        </div>
+        <p v-else-if="!accounts?.length" class="text-xs text-muted-foreground" role="status">
+          No connected accounts support opening direct chats.
+        </p>
+        <p v-if="submitting" class="text-xs text-muted-foreground" role="status">The request may finish if you close this window.</p>
+        <div class="grid min-w-0 gap-1">
+          <label for="new-chat-user">User ID</label>
+          <Input
+            id="new-chat-user" ref="userInput" :model-value="userId" autofocus autocomplete="off" spellcheck="false" :disabled="submitting"
+            @update:model-value="userId = String($event)"
+          />
+        </div>
+        <Alert v-if="submitError" variant="destructive"><AlertDescription class="break-words">{{ submitError }}</AlertDescription></Alert>
+        <DialogFooter>
+          <Button type="button" variant="outline" @click="setOpen(false)">{{ submitting ? 'Close' : 'Cancel' }}</Button>
+          <Button type="submit" :disabled="!account || !userId.trim() || submitting">
+            {{ submitting ? 'Opening…' : 'Open chat' }}
+          </Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>
 </template>
-
-<style scoped>
-dialog {
-  width: min(360px, calc(100vw - 24px));
-  max-height: calc(100vh - 24px);
-  padding: 16px;
-  border: 1px solid var(--colorNeutralStroke1);
-  border-radius: var(--borderRadiusLarge);
-  background: var(--colorNeutralBackground1);
-  color: var(--colorNeutralForeground1);
-  overflow: auto;
-}
-dialog::backdrop { background: rgb(0 0 0 / 55%); }
-form { display: grid; gap: 12px; }
-h2 { margin: 0; font-size: var(--fontSizeBase400); line-height: var(--lineHeightBase400); }
-p { margin: 0; overflow-wrap: anywhere; }
-.field { display: grid; gap: 4px; min-width: 0; }
-.field :is(input, select) { width: 100%; }
-.account-error { display: grid; justify-items: start; gap: 8px; }
-.actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }
-</style>

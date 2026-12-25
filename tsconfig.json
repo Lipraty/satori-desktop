@@ -3,6 +3,7 @@
     "target": "ES2024",
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "paths": { "@/*": ["./packages/ui/ui/*"] },
     "allowImportingTsExtensions": true,
     "allowJs": true,
     "verbatimModuleSyntax": true,
@@ -14,10 +15,15 @@
   },
   "include": [
     "packages/*/src/**/*.ts",
+    "packages/im/packages/*/src/**/*.ts",
+    "packages/im/packages/*/shared/**/*.ts",
+    "packages/im/packages/*/ui/**/*.ts",
+    "packages/im/packages/*/ui/**/*.vue",
     "packages/*/shared/**/*.ts",
     "packages/*/ui/**/*.ts",
     "packages/*/ui/**/*.vue",
     "packages/*/build/**/*.ts",
+    "launcher/src/**/*.ts",
     "launcher/src/**/*.mjs",
     "launcher/build/**/*.mjs",
     "launcher/*.mts"

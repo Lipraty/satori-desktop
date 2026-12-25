@@ -11,69 +11,56 @@
 </div>
 
 > [!IMPORTANT]
-> 本分支已具备新的桌面壳，尚不是完整的聊天客户端。旧实现保留在 [`review`](https://github.com/Lipraty/satori-desktop/tree/review)。
+> 本分支仍在开发。旧实现保留在 [`review`](https://github.com/Lipraty/satori-desktop/tree/review)。
 
 ## 开发
 
-后端依赖位于 `../satori` 的 [Lipraty/satori](https://github.com/Lipraty/satori/tree/feat/cordis-v4-rc15) 和位于 `../database` 的 [Lipraty/database](https://github.com/Lipraty/database/tree/feat/node-sqlite-fixes) 的构建产物。请先构建这两个检出目录，再安装此工作区。
+使用 Node.js 24 或更新版本和 Yarn 4。先在以下同级目录构建依赖，确保对应包已有 `lib/` 产物：
 
-使用 Node.js 24 或更新版本和 Yarn 4：
+- `../satori`：[Lipraty/satori](https://github.com/Lipraty/satori/tree/feat/cordis-v4-rc15) 的 Protocol、Element、Core、Satori Adapter 和 Server。
+- `../database`：[Lipraty/database](https://github.com/Lipraty/database/tree/feat/node-sqlite-fixes) 的 Core 和 SQLite。
+- `../muon`：`@cordisjs/muon`，当前使用 `feat/persistent-observer` 工作副本。
+
+在本仓库根目录执行：
 
 ```sh
+node launcher/build/dependencies.mjs
 yarn install
 yarn dev
 ```
 
-`yarn check` 检查类型，`yarn package` 打包当前平台的应用。
+第一步使用仓库自带的 Yarn 生成 `.yarn/satori-packages/` 下的本地依赖包，首次安装前不需要 `node_modules`。这些包不纳入 Git。上游构建产物变化后，重新打包并运行 `yarn install`。锁文件记录的是实际打包内容，不同工作副本可能生成不同的锁文件。
 
-在 **Network** 配置并启用 Satori 或 Crossgram QQNT 适配器。开发项目首次运行时，可通过 `SAD_SP_URL` 和可选的 `SAD_SP_TOKEN` 初始化 Satori 适配器，或通过 `QQNT_BRIDGE_URL` 和可选的 `QQNT_BRIDGE_TOKEN` 初始化 QQNT 适配器。
-
-**Network** 和 **Settings** 都由 `@satoriapp/config` 提供，不需要单独安装。在 `cordis.yml` 中该插件的 `config` 下设置 `settings: false` 可隐藏设置页，`network: false` 可停用网络页及其账号管理接口。IM 不依赖这两个页面。
-
-桌面版首次启动时在用户数据目录离线安装 Yarn 项目并重启。之后直接使用项目自己的入口和 `satoriapp.yml`。只安装可信插件：后端代码运行在 Electron 主进程中。安装依赖和启用插件是两个步骤。新增插件组时会一次性写入默认成员，之后即使清空组也不会自动补回。
-
-用 `yarn build:bundle` 生成可独立安装的 `launcher/out/bundle`。发行版更换 Launcher 不覆盖已有项目。退出应用后，可向可执行文件传入 `--launcher-update=<包名> --launcher-version=<版本>` 更新项目的直接依赖，或用 `--launcher-repair` 离线修复、`--launcher-restore` 恢复上一份安装。
-
-**IM** 管理会话和历史，需要在 **Settings** 中同时启用 **Database** 和 **SQLite**。停用任一插件时，聊天和联系人暂不可用，但历史不会删除。**Chat** 和 **Person** 共用 `@satoriapp/chat`，在该插件的配置中用 `chat: false` 或 `person: false` 分别关闭页面，不会停止 IM。
-
-由条件表达式控制的插件在 **Settings** 中显示当前启用状态。要修改条件，请直接编辑 `satoriapp.yml`，界面开关不会覆盖表达式。
-
-后端插件可以直接注入 `im`，无需安装 WebUI 或 RPC。一个 Account 最多绑定一个原生 `im` 用户，可以绑定多个外部平台的 Login。从 `ctx.im.account.logins` 或会话中选中 Login 后，直接调用 `login.getMessageList(channel.id)`。各 Login 的历史和阅读位置相互独立，不依赖外部平台在线。
-
-当登录离线或平台不支持删除时，**Hide from history** 只在当前 IM 的历史中隐藏消息，不会在平台上撤回。
-
-**IM Storage**（`@satoriapp/im-storage`）是可选插件，新建的本地服务组默认启用。它在后台转存 `internal:` 附件和头像，来源适配器移除后仍能读取已缓存的文件。缓存容量 `maxBytesMiB`、单文件上限 `maxEntryBytesMiB` 和有效期 `ttlHours` 在该插件中配置。停用后直接从来源适配器读取，不改写原始路径。已展开的服务组可在 **Settings** 中添加此插件。
-
-### 通过 SAP 连接另一台 IM
-
-在已有 `im` 和 `std:server` 的服务端项目中，启用 `satoriapp.yml` 中的 `sap` 条目。将示例令牌替换为两端共用的随机密钥：
-
-```yaml
-- id: sap
-  name: '@satoriapp/sap-server'
-  config:
-    token: '<token>'
-```
-
-在客户端项目中保留 `@cordisjs/http`，停用同作用域的原生 `@satoriapp/im`，启用已有的 `remote` 条目：
-
-```yaml
-- id: remote
-  name: '@satoriapp/adapter-sap'
-  config:
-    baseUrl: https://im.example.org/sap
-    token: '<token>'
-```
-
-也可以在 **Settings → Plugins** 中配置提供者。切换的是后端 `im` 服务，Chat 和 Person 仍由本机提供，消息历史由远端维护。只使用远程 IM 时可停用本地存储。两种 SAP 插件默认不启用；桌面版不会额外监听端口。对外部署时只向受信任的 HTTPS/WSS 入口转发 SAP 路径，令牌不保护其他路径。
+`yarn check` 检查类型，`yarn build:web` 构建浏览器界面和桌面预加载脚本，`yarn package` 打包当前平台的桌面应用。
 
 ### 项目配置与传输
 
-`boilerplate/cordis.yml` 加载配置插件，`boilerplate/satoriapp.yml` 直接声明各个插件。桌面默认启用本地 IM、SQLite、Electron 和 IPC，不监听 HTTP 端口。
+`boilerplate/cordis.yml` 加载 `@satoriapp/config`，`boilerplate/satoriapp.yml` 声明插件。开发模式共用工作区代码，桌面和 Node 各自使用独立的项目目录。
 
-`yarn dev:server` 默认在 `127.0.0.1:3000` 提供 Satori Protocol 服务，不提供 HTTP RPC 和浏览器界面。开发项目使用根目录的 `.satori/`，可通过 `SAD_DATA_DIR` 指定其他目录。首次创建时可设置 `HOST` 和 `PORT`，之后修改 `listener`。需要浏览器访问时，将 `ui` 的 `config.http` 改为 `true` 并重启。UI 会自行挂载 HTTP 传输，无需重复启用 `rpc-http`。
+- `yarn dev` 在 Electron Main 中启动 Cordis。桌面默认启用本地 IM、SQLite、Electron 和 IPC，不监听 HTTP 端口。
+- `yarn dev:server` 在 Node 中启动，默认于 `127.0.0.1:3000` 提供 WebUI、`rpc-http` 和标准 Satori Protocol（SP）服务。项目目录默认为 `.satori/`，可用 `SAD_DATA_DIR` 指定。首次创建时可设置 `HOST` 和 `PORT`，之后修改 `listener`。启停 WebUI 不会改变 RPC 传输。
 
-独立服务默认仅供本机使用。可同时设置 `SAD_ACCOUNT_TOKEN` 和 `SAD_ACCOUNT_ADAPTERS`，按配置实例 ID 显式授权远程账号管理，例如 `{"adapter-satori":{"name":"@satorijs/adapter-satori","toggle":true}}` 只允许切换该实例。此授权不包含插件树管理，也不保护所有 RPC；请勿将服务直接暴露在公网。
+模板中的 `sap` 和 `client` 默认关闭。在 Node 服务端为 `sap` 配置私密的 `token` 并启用，即可通过 SAP 提供当前作用域的 IM。`path` 默认为 `/sap`，与 SP 入口独立。接入端为 `client` 配置相同的 `token` 和包含前缀的 `baseUrl`（如 `http://127.0.0.1:3000/sap`，不含 `/v1`）。非回环连接使用 HTTPS/WSS。令牌授权该作用域的全部 IM 操作，包括发送和删除消息。
+
+`client` 与本地 `im` 插件都提供 `im` 服务。同一作用域内先停用本地提供者，再启用 `client`。客户端只需加载 `@cordisjs/http`，Bot 连接、历史和阅读位置仍由服务端维护。如需在本地缓存远端媒体，在 `client` 之后加载 `storage`。
+
+Node 服务默认仅供本机使用。可同时设置 `SAD_ACCOUNT_TOKEN` 和 `SAD_ACCOUNT_ADAPTERS`，按配置实例 ID 显式授权远程账号管理，例如 `{"adapter-satori":{"name":"@satorijs/adapter-satori","toggle":true}}` 只允许切换该实例。此授权不包含插件树管理，也不保护所有 RPC；请勿将服务直接暴露在公网。
+
+### 账号、聊天与存储
+
+在 **Network** 配置并启用 Satori 或 Crossgram QQNT 适配器。首次创建开发项目时，可通过 `SAD_SP_URL` 和可选的 `SAD_SP_TOKEN` 初始化 Satori，或通过 `QQNT_BRIDGE_URL` 和可选的 `QQNT_BRIDGE_TOKEN`、`QQNT_BRIDGE_WS_URL` 初始化 QQNT。
+
+**Network** 和 **Settings** 都由 `@satoriapp/config` 提供。在 `cordis.yml` 中该插件的 `config` 下设置 `settings: false` 可隐藏设置页，`network: false` 可停用网络页及其账号管理接口。由条件表达式控制的插件在 **Settings** 中显示当前启用状态；请直接在 `satoriapp.yml` 中修改条件。
+
+**IM** 管理会话与历史，默认使用 Database 和 SQLite。`@satoriapp/chat` 提供 **Message** 和 **Person** 页面。后端插件可直接注入 `im`，无需 WebUI 或 RPC。通过 `ctx.im.login(platform, selfId).getMessageList(channel.id)` 读取历史，通过 `ctx.on('im/event', handler)` 接收 SAP 事件。各 Login 的消息历史和阅读位置相互独立。
+
+**Storage**（`@satoriapp/storage`）是可选插件，模板默认启用。`internal:` 媒体首次完整下载后才会缓存，收到消息时不会主动下载。缓存不自动过期，可在 **Settings → Storage & Data → Clear media cache** 中清理。停用 Storage 后直接从来源读取，不改写消息。已有项目请将依赖和插件清单中的 `@satoriapp/im-storage` 替换为 `@satoriapp/storage`。
+
+### 桌面发行
+
+`yarn build:bundle` 将离线项目模板、锁文件和缓存写入 `launcher/out/bundle`。`yarn package` 将 `project-bundle/` 和独立的 `yarn.cjs` 放在应用的 `Resources/` 下，二者都在 `app.asar` 外。
+
+首次启动时，Launcher 使用 Electron 自带的 Node 运行时和 `yarn.cjs` 离线安装到临时目录，成功后发布到空的项目目录并重启。已有项目直接从自己的 `cordis.yml` 启动，不会随 Launcher 更新而重新安装或覆盖配置。只安装可信插件：后端代码在 Electron Main 中运行，安装依赖和启用插件是两个独立步骤。
 
 ## 贡献
 
@@ -83,4 +70,4 @@ yarn dev
 
 ## License
 
-使用 AGPL-3.0 许可证授权， 详情参阅 [LICENSE](LICENSE) 文件。
+使用 AGPL-3.0 许可证授权，详情参阅 [LICENSE](LICENSE) 文件。

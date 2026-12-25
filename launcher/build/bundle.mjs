@@ -9,7 +9,7 @@ import { bundleReceipt, ifMissing, lockName, manifestName, readJson, releasePath
 const localProtocol = /(?:^|@)(?:workspace|portal|link|file):/
 const projectState = /^(?:node_modules|tests?|out|data|media|\.git|\.vite|\.pnp\..*|\.satori(?:[.-].*)?)$/
 const projectData = /^(?:data|media|.*\.(?:db|sqlite\d*|wal|shm)(?:-(?:wal|shm|journal))?|satori\.yml\.preset-v\d+)$/i
-const yarnState = /^(?:install-state\.gz|build-state\.yml|unplugged|global|sdks)$/
+const yarnState = /^(?:releases|install-state\.gz|build-state\.yml|unplugged|global|sdks)$/
 
 /** @param {{project: string, output: string, platform?: string, arch?: string, offline?: boolean}} options */
 export async function buildBundle({ project, output, platform = process.platform, arch = process.arch, offline = false }) {
@@ -25,10 +25,12 @@ export async function buildBundle({ project, output, platform = process.platform
   if (existing && (!existing.isDirectory() || ((await readdir(output)).length && !await stat(join(output, bundleReceipt))))) {
     throw new Error(`Refusing to replace a non-Bundle directory: ${output}`)
   }
-  const { linked, selectors, names, projectManifest } = await collectLocal(project, root)
   const rootManifest = await readJson(join(root, manifestName))
+  const rootResolutions = Object.entries(rootManifest.resolutions ?? {})
+  const packed = new Map(rootResolutions.filter(([, spec]) => spec.startsWith('file:./.yarn/satori-packages/')))
+  const { linked, selectors, names, projectManifest } = await collectLocal(project, root, packed)
   projectManifest.packageManager ??= rootManifest.packageManager
-  const release = releasePath(projectManifest.packageManager)
+  const release = join(root, releasePath(projectManifest.packageManager))
   const work = await mkdtemp(join(dirname(output), '.satori-bundle-'))
   const bundle = join(work, 'bundle')
   const previous = join(work, 'previous')
@@ -53,17 +55,15 @@ export async function buildBundle({ project, output, platform = process.platform
       }
     }
     await addSupport('patches')
-    await mkdir(join(bundle, dirname(release)), { recursive: true })
-    if (!await stat(join(bundle, release))) await cp(join(root, release), join(bundle, release))
     const rootRc = parse(await ifMissing(readFile(join(root, yarnRc), 'utf8')) ?? '') ?? {}
     const projectRc = parse(await ifMissing(readFile(join(project, yarnRc), 'utf8')) ?? '') ?? {}
+    delete projectRc.yarnPath
     const extensions = Object.entries(rootRc.packageExtensions ?? {}).filter(([key]) => names.has(key.slice(0, key.lastIndexOf('@'))))
     await writeFile(join(bundle, yarnRc), stringify({
       ...(rootRc.compressionLevel === undefined ? {} : { compressionLevel: rootRc.compressionLevel }),
       ...projectRc,
       packageExtensions: { ...Object.fromEntries(extensions), ...projectRc.packageExtensions },
       nodeLinker: 'node-modules',
-      yarnPath: release.split(sep).join('/'),
       enableGlobalCache: false,
       supportedArchitectures: {
         os: [...new Set([platform === 'mas' ? 'darwin' : platform, process.platform])],
@@ -71,14 +71,21 @@ export async function buildBundle({ project, output, platform = process.platform
         libc: platform === 'linux' ? ['glibc', 'musl'] : ['current'],
       },
     }))
-    const resolutions = Object.fromEntries(Object.entries(rootManifest.resolutions ?? {}).filter(([, spec]) => spec.startsWith('patch:')))
+    const resolutions = Object.fromEntries(rootResolutions.filter(([name, spec]) =>
+      spec.startsWith('patch:') || (names.has(name) && spec.startsWith('npm:'))))
     Object.assign(resolutions, projectManifest.resolutions)
     const archives = new Map()
     await mkdir(join(bundle, '.yarn/satori-packages'), { recursive: true })
+    for (const [name, spec] of packed) {
+      if (!names.has(name)) continue
+      const path = spec.slice('file:'.length)
+      await cp(join(root, path), join(bundle, path))
+      archives.set(name, spec)
+    }
     let index = 0
     for (const [name, entry] of linked) {
       if (inside(entry.source, output)) throw new Error(`Cannot build a Bundle inside ${entry.source}`)
-      archives.set(name, await packPackage(entry, join(work, String(index++)), bundle, join(bundle, release)))
+      archives.set(name, await packPackage(entry, join(work, String(index++)), bundle, release))
     }
     const managed = Object.fromEntries([...selectors].map(([descriptor, name]) => [descriptor, archives.get(name)]))
     Object.assign(resolutions, managed)
@@ -96,7 +103,7 @@ export async function buildBundle({ project, output, platform = process.platform
         !localProtocol.test(value?.resolution ?? '') && !key.split(', ').some((descriptor) => localProtocol.test(descriptor))))
       await writeFile(join(bundle, lockName), stringify(registry))
     }
-    await yarn(bundle, ['install', '--mode=skip-build'], { build: true, offline })
+    await yarn(bundle, ['install', '--mode=skip-build'], { release, build: true, offline })
     await rm(join(bundle, 'node_modules'), { recursive: true, force: true })
     await rm(join(bundle, '.yarn/install-state.gz'), { force: true })
     await writeJson(join(bundle, bundleReceipt), { version: 1, resolutions: managed })
@@ -115,6 +122,7 @@ export async function buildBundle({ project, output, platform = process.platform
   } finally {
     if (!retainedBackup) await rm(work, { recursive: true, force: true })
   }
+  return release
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

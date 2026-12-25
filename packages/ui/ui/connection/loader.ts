@@ -5,9 +5,7 @@ import { parseUiPluginSnapshot, type UiPluginEntry, type UiPluginSnapshot } from
 interface UiPluginModule { default: Component }
 
 interface UiPluginLoaderConfig {
-  load?: (src: string) => Promise<UiPluginModule>
   onReady?: () => void
-  onEntryError?: (entry: UiPluginEntry, error: unknown) => void
   onError?: (error: unknown) => void
   onDisconnect?: RpcTransport['onDisconnect']
   onReconnect?: RpcTransport['onReconnect']
@@ -62,11 +60,10 @@ export default defineComponent({
   name: 'sad:ui-plugin-loader',
   inject: ['rpc'],
   *apply(ctx, {
-    load = src => import(/* @vite-ignore */ src) as Promise<UiPluginModule>,
-    onReady, onError, onEntryError, onDisconnect, onReconnect,
+    onReady, onError, onDisconnect, onReconnect,
   }: UiPluginLoaderConfig) {
     const stylesheets = new Map<string, Stylesheet>()
-    const active = new Map<string, EntryJob>()
+    const jobs = new Map<string, EntryJob>()
     const retiring = new Map<string, Promise<void>>()
     let initial = true
     let connected = true
@@ -80,12 +77,15 @@ export default defineComponent({
     function stop(id: string, job: EntryJob) {
       if (job.stopped) return
       job.stopped = true
-      if (!job.fiber) {
-        job.releaseStyles?.()
+      const { fiber, releaseStyles } = job
+      job.fiber = undefined
+      job.releaseStyles = undefined
+      if (!fiber) {
+        releaseStyles?.()
         return
       }
-      const cleanup = job.fiber.dispose().catch(error => ctx.logger.error(error)).finally(() => {
-        job.releaseStyles?.()
+      const cleanup = fiber.dispose().catch(error => ctx.logger.error(error)).finally(() => {
+        releaseStyles?.()
         if (retiring.get(id) === cleanup) retiring.delete(id)
       })
       retiring.set(id, cleanup)
@@ -97,7 +97,7 @@ export default defineComponent({
       try {
         if (after) await after
         if (job.stopped || !ctx.fiber.isRunning) return
-        const module = load(src)
+        const module = import(/* @vite-ignore */ src) as Promise<UiPluginModule>
         const styles = css?.map(src => acquireStylesheet(stylesheets, src))
         if (styles?.length) job.releaseStyles = () => {
           for (const style of styles) style.release()
@@ -108,10 +108,9 @@ export default defineComponent({
         await job.fiber
       } catch (error) {
         if (job.stopped || !ctx.fiber.isRunning) return
-        if (active.get(id) === job) active.delete(id)
+        // Keep a failed declaration until the host replaces or removes it.
         stop(id, job)
         ctx.logger.error('Failed to mount UI entry %s (%s): %o', name, id, error)
-        onEntryError?.(entry, error)
       }
     }
 
@@ -120,15 +119,15 @@ export default defineComponent({
       try {
         const snapshot = parseUiPluginSnapshot(payload)
         const desired = new Map(snapshot.entries.map(entry => [entry.id, entry.src]))
-        for (const [id, job] of active) {
+        for (const [id, job] of jobs) {
           if (desired.get(id) === job.src) continue
-          active.delete(id)
+          jobs.delete(id)
           stop(id, job)
         }
         for (const entry of snapshot.entries) {
-          if (!entry.src || active.has(entry.id)) continue
+          if (!entry.src || jobs.has(entry.id)) continue
           const job = { src: entry.src, stopped: false }
-          active.set(entry.id, job)
+          jobs.set(entry.id, job)
           void mount(entry, job, retiring.get(entry.id))
         }
         if (initial) {
@@ -160,8 +159,8 @@ export default defineComponent({
 
     yield async () => {
       stopWatching()
-      for (const [id, job] of active) stop(id, job)
-      active.clear()
+      for (const [id, job] of jobs) stop(id, job)
+      jobs.clear()
       await Promise.all(retiring.values())
     }
     if (onDisconnect) yield onDisconnect(() => {

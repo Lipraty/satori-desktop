@@ -1,162 +1,150 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { findPackageJSON } from 'node:module'
-import { isAbsolute } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { unwrapExports } from '@cordisjs/spec'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { unwrapExports, type SpecConfig } from '@cordisjs/spec'
 import type { Component } from 'cordis'
 import { resolve } from 'import-meta-resolve'
 import type Schema from 'schemastery'
-import { discover, isAdapter, packageRoot, readMetadata } from './catalog.ts'
-import { groupName, nested, type ConfigDeclaration } from './groups.ts'
-import type { PluginMetadata, ConfigTreeOptions } from './index.ts'
-
-const notFound = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ERR_MODULE_NOT_FOUND'
-
-function key(name: string, from?: string) { return from ? `${from}\0${name}` : name }
+import { groupName, nested } from './groups.ts'
+import type { PluginMetadata } from './index.ts'
 
 export class PluginImports {
   readonly catalog: Map<string, PluginMetadata>
   private readonly components = new Map<string, Component>()
-  private readonly scopedMetadata = new Map<string, PluginMetadata>()
-  private readonly base: string
   private readonly refined = new Map<string, WeakMap<Schema, Schema | undefined>>()
+  private readonly roots: string[]
 
-  private readonly plugins: ConfigTreeOptions['plugins']
-  private readonly packageBase?: string
-
-  constructor(url: URL, plugins: ConfigTreeOptions['plugins'], packageBase?: string) {
-    this.base = new URL('.', url).href
-    this.plugins = plugins
-    this.packageBase = packageBase
-    this.catalog = new Map<string, PluginMetadata>([
-      [groupName, { label: 'Group', group: true }],
+  constructor(url: URL, plugins: Readonly<Record<string, PluginMetadata>>, packageBase?: string) {
+    this.roots = [new URL('.', url).href]
+    if (packageBase) this.roots.push(packageBase)
+    this.catalog = new Map([
+      [groupName, { label: 'Group' }],
       ['@cordisjs/include', { label: 'Include' }],
-      ...Object.entries(plugins ?? {}),
+      ...Object.entries(plugins),
     ])
   }
 
   async prepare() {
-    for (const [name, metadata] of await discover(new URL(this.base))) {
-      this.catalog.set(name, { ...metadata, ...this.catalog.get(name) })
-    }
-    if (this.packageBase && new URL('.', this.packageBase).href !== this.base) {
-      // Dev Homes share the project's dependencies, which Yarn may hoist.
-      const manifest = new URL('package.json', this.packageBase)
-      const { dependencies } = JSON.parse(await readFile(manifest, 'utf8'))
-      await Promise.all(Object.keys(dependencies ?? {}).map(name => this.describe(name)))
+    for (const root of this.roots) {
+      const base = new URL('.', root)
+      if (base.protocol !== 'file:') continue
+      const modules = fileURLToPath(new URL('node_modules/', base))
+      const names: string[] = []
+      for (const name of await folders(modules)) {
+        if (name.startsWith('@')) {
+          for (const child of await folders(join(modules, name))) names.push(name + '/' + child)
+        } else names.push(name)
+      }
+      await Promise.all(names.map(name => this.describe(name)))
+      // Direct dependencies may be hoisted above the manifest's directory.
+      try {
+        const { dependencies } = JSON.parse(await readFile(new URL('package.json', base), 'utf8'))
+        await Promise.all(Object.keys(dependencies ?? {}).map(name => this.describe(name)))
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
     }
   }
 
-  async prepareEntries(entries: readonly ConfigDeclaration[]) {
+  async prepareEntries(entries: readonly SpecConfig[]) {
     await Promise.all(entries.map(async entry => {
       const children = nested(entry)
-      if (children) {
-        if (entry.package) await this.describe(entry.package)
-        return this.prepareEntries(children)
-      }
-      const metadata = await this.describe(entry.name, entry.from)
-      // Editors need the schema even after a disabled instance is restarted.
-      // Never evaluate unrelated packages merely because they are installed.
-      if (isAdapter(entry.name) || metadata?.adapter || metadata?.schema || (entry.disabled === true && (entry.config || metadata))) {
-        await this.load(entry.name, entry.from).catch(() => {})
-      }
+      if (children) return this.prepareEntries(children)
+      await this.describe(entry.name)
+      // An explicitly declared disabled plugin still needs its form schema.
+      // This does not apply the plugin or evaluate undeclared catalog packages.
+      await this.load(entry.name).catch(() => {})
     }))
   }
 
-  metadata(name: string, from?: string) {
-    return (from && this.scopedMetadata.get(key(name, from))) || this.catalog.get(name)
-  }
+  metadata(name: string) { return this.catalog.get(name) }
+  component(name: string) { return this.components.get(name) }
 
-  component(name: string, from?: string) {
-    return this.plugins?.[name]?.component ?? this.components.get(key(name, from))
-  }
-
-  async describe(name: string, from?: string) {
-    const cache = from ? this.scopedMetadata : this.catalog
-    const id = key(name, from)
-    const supplied = cache.get(id) ?? this.plugins?.[name]
+  async describe(name: string) {
+    const supplied = this.catalog.get(name)
     if (supplied || !packageRoot.test(name)) return supplied
-    let path: string | undefined
-    let parents: Iterable<string>
-    try {
-      parents = this.parents(this.base, from)
-    } catch (error) {
-      if (from && notFound(error)) return supplied
-      throw error
-    }
-    for (const parent of parents) {
+    for (const parent of this.roots) {
       if (!parent.startsWith('file:')) continue
       try {
-        path = findPackageJSON(name, parent)
-        if (path) break
+        const path = findPackageJSON(name, parent)
+        if (!path) continue
+        const metadata = await readMetadata(path, name)
+        if (metadata) this.catalog.set(name, metadata)
+        return metadata
       } catch (error) {
-        if (!notFound(error)) throw error
+        if ((error as NodeJS.ErrnoException).code !== 'ERR_MODULE_NOT_FOUND') throw error
       }
     }
-    const metadata = path ? await readMetadata(path, name) : undefined
-    if (metadata) cache.set(id, metadata)
-    return metadata
   }
 
-  private parents(base: string, from?: string) {
-    if (from) return [this.resolve(from, this.base)]
-    return new Set([base, this.base, ...(this.packageBase ? [this.packageBase] : [])])
-  }
-
-  private resolve(name: string, base: string, from?: string): string {
-    if (name === groupName || name === '@cordisjs/include') return import.meta.resolve(name)
-    const parents = this.parents(base, from)
-    if (isAbsolute(name)) return pathToFileURL(name).href
-    if (name.startsWith('.') || URL.canParse(name)) return resolve(name, parents.values().next().value!)
-    let missing: unknown
-    for (const parent of parents) {
-      try {
-        return resolve(name, parent)
-      } catch (error) {
-        if (!notFound(error)) throw error
-        missing = error
-      }
-    }
-    throw missing
-  }
-
-  async groupInitial(name: string): Promise<ConfigDeclaration[]> {
-    const url = this.resolve(name, this.base)
-    // Resolve the group selected by this project's manifest, not the host's dependencies.
-    const { initial } = await import(/* @vite-ignore */ url)
-    if (!Array.isArray(initial)) throw new Error('The package does not export initial group members.')
-    return initial
-  }
-
-  async import({ name, from }: ConfigDeclaration, base = this.base) {
-    const supplied = this.plugins?.[name]?.component
-    if (supplied) return { default: supplied }
-    const url = this.resolve(name, base, from)
-    const exports = await import(/* @vite-ignore */ url)
-    const component = unwrapExports(exports) as Component
-    if ((from || base === this.base) && (typeof component === 'function' || typeof component?.apply === 'function')) {
-      this.components.set(key(name, from), component)
-    }
-    return exports
-  }
-
-  async load(name: string, from?: string): Promise<Component> {
-    const cached = this.component(name, from)
+  // Only settings/schema lookup uses this resolver. Native Include/Spec alone
+  // determines where and how the declared component is actually loaded.
+  async load(name: string): Promise<Component> {
+    const cached = this.component(name)
     if (cached) return cached
-    const component = unwrapExports(await this.import({ name, from })) as Component
-    if (typeof component === 'function' || typeof component?.apply === 'function') return component
-    throw new TypeError('Module does not export a Cordis component.')
+    for (const root of this.roots) {
+      let url: string
+      try { url = resolve(name, root) }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ERR_MODULE_NOT_FOUND') throw error
+        if (name.startsWith('.')) throw error
+        continue
+      }
+      const component = unwrapExports(await import(/* @vite-ignore */ url)) as Component
+      if (typeof component !== 'function' && typeof component?.apply !== 'function') throw new TypeError('Module does not export a Cordis component.')
+      this.components.set(name, component)
+      return component
+    }
+    throw new Error('Plugin module was not found.')
   }
 
-  schema(name: string, config: unknown, from?: string): Schema | undefined {
+  schema(name: string, config: unknown): Schema | undefined {
     if (typeof config !== 'function' || !('toJSON' in config) || !('meta' in config)) return
     const schema = config as Schema
     if (schema['~standard']?.vendor !== 'schemastery') return
-    const refine = this.metadata(name, from)?.schema
+    const refine = this.metadata(name)?.schema
     if (!refine) return schema
     let cached = this.refined.get(name)
     if (!cached) this.refined.set(name, cached = new WeakMap())
     if (!cached.has(schema)) cached.set(schema, refine(schema))
     return cached.get(schema)
+  }
+}
+
+// Satori core advertises these package patterns. Subpath exports such as
+// adapter-foo/login are separate components, not additional adapters.
+export function isAdapter(name: string) {
+  return /^(?:@[^/]+\/adapter-|satori-adapter-|@[^/]+\/satori-adapter-)[^/]+$/.test(name)
+}
+
+const packageRoot = /^(?:@[\w-][\w.-]*\/)?[\w-][\w.-]*$/
+
+async function readMetadata(path: string, name: string): Promise<PluginMetadata | undefined> {
+  let metadata
+  try {
+    metadata = JSON.parse(await readFile(path, 'utf8'))
+  } catch (error) {
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  const adapter = typeof metadata?.cordis?.adapter === 'boolean' ? metadata.cordis.adapter : isAdapter(name)
+  if (!adapter && !metadata?.cordis && !/^(?:@[^/]+\/)?(?:cordis|satori)-plugin-/.test(name)) return
+  const provides = metadata?.cordis?.service?.implements
+  return {
+    label: typeof metadata?.displayName === 'string' ? metadata.displayName : name,
+    adapter,
+    provides: Array.isArray(provides) ? provides.filter(item => typeof item === 'string') : undefined,
+  }
+}
+
+async function folders(path: string) {
+  try {
+    return (await readdir(path, { withFileTypes: true }))
+      .filter(entry => !entry.name.startsWith('.') && (entry.isDirectory() || entry.isSymbolicLink()))
+      .map(entry => entry.name)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
   }
 }

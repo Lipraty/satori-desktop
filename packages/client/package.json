@@ -1,0 +1,25 @@
+{
+  "name": "@satoriapp/client",
+  "displayName": "Remote IM (SAP)",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "cordis": {
+    "service": {
+      "implements": [
+        "im"
+      ]
+    }
+  },
+  "dependencies": {
+    "@cordisjs/http": "^2.0.0-rc.1",
+    "@satoriapp/im": "workspace:*",
+    "@satoriapp/protocol": "workspace:*",
+    "@satorijs/core": "^5.0.0-alpha.0",
+    "@satorijs/element": "^4.0.0-alpha.0",
+    "cordis": "4.0.0-rc.15",
+    "cosmokit": "^1.8.1",
+    "schemastery": "^3.18.0"
+  }
+}

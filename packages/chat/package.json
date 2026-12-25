@@ -3,18 +3,23 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "devDependencies": {
+    "@iconify-prerendered/vue-fluent": "^0.28.1753510877",
+    "@lucide/vue": "^1.92.0",
+    "@satorijs/core": "^5.0.0-alpha.0"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./shared": "./shared/protocol.ts"
   },
   "dependencies": {
     "@satoriapp/element": "workspace:*",
+    "@satoriapp/im": "workspace:*",
     "@satoriapp/protocol": "workspace:*",
     "@satoriapp/rpc": "workspace:*",
     "@satoriapp/ui": "workspace:*",
     "@satorijs/element": "^4.0.0-alpha.0",
     "cordis": "4.0.0-rc.15",
-    "reka-ui": "^2.9.2",
     "schemastery": "^3.18.0",
     "vue": "^3.5.0"
   }

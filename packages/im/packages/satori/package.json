@@ -1,0 +1,17 @@
+{
+  "name": "@satoriapp/platform-satori",
+  "displayName": "Satori",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "cordis": {
+    "adapter": true
+  },
+  "dependencies": {
+    "@cordisjs/http": "^2.0.0-rc.1",
+    "@satorijs/adapter-satori": "^2.0.0-alpha.0",
+    "@satorijs/core": "^5.0.0-alpha.0",
+    "cordis": "4.0.0-rc.15"
+  }
+}

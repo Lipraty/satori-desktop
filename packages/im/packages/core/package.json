@@ -1,0 +1,28 @@
+{
+  "name": "@satoriapp/im",
+  "displayName": "IM",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "src"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./wire": "./src/wire.ts"
+  },
+  "dependencies": {
+    "@cordisjs/database": "^4.2.0",
+    "@cordisjs/fs": "2.0.0-rc.2",
+    "@satoriapp/protocol": "workspace:*",
+    "@satorijs/core": "^5.0.0-alpha.0",
+    "cordis": "4.0.0-rc.15"
+  },
+  "cordis": {
+    "service": {
+      "implements": [
+        "im"
+      ]
+    }
+  }
+}

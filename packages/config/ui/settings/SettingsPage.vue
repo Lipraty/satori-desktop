@@ -1,145 +1,99 @@
 <script setup lang="ts">
-import { brandAccents, colorModes, useTheme } from '@satoriapp/ui'
+import { ChevronRight, HardDrive, Palette, Puzzle } from '@lucide/vue'
+import { Alert, AlertDescription, brandAccents, Button, colorModes, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, RadioGroup, RadioGroupItem, Switch, useTheme } from '@satoriapp/ui'
+import { computed, ref } from 'vue'
+import { useConfigTree } from '../useConfigEditor.ts'
 import ConfigTree from './ConfigTree.vue'
 import NativeFilePicker from './NativeFilePicker.vue'
-import { SwitchRoot, SwitchThumb, TabsContent, TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
+import PluginActions from './PluginActions.vue'
+import StorageSettings from './StorageSettings.vue'
 
-const tab = defineModel<string | number>('tab', { default: 'plugins' })
+const titles = { appearance: 'Appearance Settings', storage: 'Storage & Data', plugins: 'My Plugin' }
+const tab = defineModel<keyof typeof titles>('tab', { required: true })
+const editor = useConfigTree()
+const { index, snapshotError, saveError } = editor
+const selectedId = ref('')
+const selected = computed(() => snapshotError.value ? undefined
+  : index.value.byId.get(selectedId.value) ?? index.value.children.get(null)?.[0])
+const pluginName = computed(() => {
+  const entry = selected.value
+  if (entry) return entry.label && entry.label !== entry.name ? entry.label : entry.name.split('/').at(-1)
+})
 const desktop = !!window.sadDesktop
 const { mode, brand, showPlatformBadges } = useTheme()
 </script>
 
 <template>
-  <section class="fluent-panel" aria-labelledby="settings-title">
-    <header class="fluent-panel-header">
-      <h2 id="settings-title" class="fluent-panel-title">Settings</h2>
+  <section class="panel h-full" aria-labelledby="settings-title">
+    <header class="panel-header gap-2 px-3 max-[480px]:h-auto max-[480px]:min-h-14 max-[480px]:flex-wrap max-[480px]:py-2">
+      <h2 id="settings-title" class="flex min-w-0 items-center gap-1 max-[480px]:w-full">
+        <DropdownMenu :modal="false">
+          <DropdownMenuTrigger as-child>
+            <Button type="button" variant="ghost" class="rounded-lg px-2 text-base font-semibold">
+              {{ titles[tab] }}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent class="shadow-md">
+            <DropdownMenuItem @select="tab = 'appearance'"><Palette />Appearance Settings</DropdownMenuItem>
+            <DropdownMenuItem @select="tab = 'storage'"><HardDrive />Storage &amp; Data</DropdownMenuItem>
+            <DropdownMenuItem @select="tab = 'plugins'"><Puzzle />My Plugins</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <template v-if="tab === 'plugins' && selected">
+          <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span class="truncate pl-1 text-base" :title="selected.name" aria-current="page">{{ pluginName }}</span>
+        </template>
+      </h2>
+      <PluginActions v-if="tab === 'plugins' && selected" :key="selected.id" :editor="editor" :entry="selected" />
     </header>
 
-    <TabsRoot v-model="tab" class="settings-tabs" :unmount-on-hide="false">
-      <TabsList class="fluent-tabs settings-nav" aria-label="Settings">
-        <TabsTrigger class="fluent-tab" value="plugins">Plugins</TabsTrigger>
-        <TabsTrigger class="fluent-tab" value="appearance">Appearance</TabsTrigger>
-      </TabsList>
+    <Alert v-if="saveError" variant="destructive" class="m-3 w-auto shrink-0">
+      <AlertDescription>{{ saveError }}</AlertDescription>
+    </Alert>
 
-      <TabsContent class="fluent-panel-body settings-tree" value="plugins">
-        <ConfigTree />
-      </TabsContent>
+    <div v-show="tab === 'plugins'" class="min-h-0 flex-1 overflow-hidden">
+      <ConfigTree :editor="editor" :selected="selected" @select="selectedId = $event" />
+    </div>
 
-      <TabsContent class="fluent-panel-body settings" value="appearance">
-        <section aria-labelledby="appearance-title">
-          <h3 id="appearance-title">Appearance</h3>
-          <div class="setting-row">
+    <StorageSettings v-show="tab === 'storage'" />
+
+    <div v-show="tab === 'appearance'" class="min-h-0 flex-1 overflow-auto px-6 py-5 max-[570px]:px-3.5">
+        <section class="mx-auto max-w-215" aria-labelledby="appearance-title">
+          <h3 id="appearance-title" class="mb-2 text-lg font-medium">Appearance</h3>
+          <div class="grid min-h-15.5 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 border-b py-3 max-[460px]:grid-cols-1 max-[460px]:justify-items-start">
             <div>
-              <strong id="color-mode">Color mode</strong>
-              <p class="fluent-caption">Choose light or dark, or follow your system settings.</p>
+              <strong id="color-mode" class="font-medium">Color mode</strong>
+              <p class="mt-1 text-xs text-muted-foreground">Choose light or dark, or follow your system settings.</p>
             </div>
-            <div class="mode-choices" role="radiogroup" aria-labelledby="color-mode">
-              <label v-for="(label, value) in colorModes" :key="value" class="theme-choice">
-                <input v-model="mode" type="radio" name="color-mode" :value="value" class="fluent-visually-hidden">
-                <span class="mode-choice">{{ label }}</span>
+            <RadioGroup v-model="mode" name="color-mode" orientation="horizontal" aria-labelledby="color-mode" class="flex w-auto flex-wrap gap-4">
+              <label v-for="(label, value) in colorModes" :key="value" class="flex cursor-pointer items-center gap-2">
+                <RadioGroupItem :value="value" />{{ label }}
               </label>
-            </div>
+            </RadioGroup>
           </div>
-          <div class="setting-row">
+          <div class="grid min-h-15.5 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 border-b py-3 max-[460px]:grid-cols-1 max-[460px]:justify-items-start">
             <div>
-              <strong id="brand-accent">Brand accent</strong>
-              <p class="fluent-caption">{{ brandAccents[brand].label }}</p>
+              <strong id="brand-accent" class="font-medium">Brand accent</strong>
+              <p class="mt-1 text-xs text-muted-foreground">{{ brandAccents[brand].label }}</p>
             </div>
-            <div class="brand-choices" role="radiogroup" aria-labelledby="brand-accent">
-              <label v-for="(accent, value) in brandAccents" :key="value" class="theme-choice" :title="accent.label">
-                <input v-model="brand" type="radio" name="brand-accent" :value="value" class="fluent-visually-hidden">
-                <span class="swatch" :style="{ '--swatch': accent.color }" aria-hidden="true" />
-                <span class="fluent-visually-hidden">{{ accent.label }}</span>
-              </label>
-            </div>
+            <RadioGroup v-model="brand" name="brand-accent" orientation="horizontal" aria-labelledby="brand-accent" class="flex w-auto gap-2">
+              <RadioGroupItem v-for="(accent, value) in brandAccents" :key="value" :value="value"
+                :title="accent.label" :aria-label="accent.label" :style="{ backgroundColor: accent.color }"
+                class="size-6 items-center justify-center border-0 after:inset-0" />
+            </RadioGroup>
           </div>
-          <div class="setting-row">
+          <div class="grid min-h-15.5 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 border-b py-3 max-[460px]:grid-cols-1 max-[460px]:justify-items-start">
             <div>
-              <strong id="platform-badges">Platform badges</strong>
-              <p class="fluent-caption">Show the platform on conversation avatars.</p>
+              <strong id="platform-badges" class="font-medium">Platform badges</strong>
+              <p class="mt-1 text-xs text-muted-foreground">Show the platform on conversation avatars.</p>
             </div>
-            <SwitchRoot v-model="showPlatformBadges" class="fluent-switch" aria-labelledby="platform-badges">
-              <SwitchThumb class="fluent-switch-thumb" />
-            </SwitchRoot>
+            <Switch v-model="showPlatformBadges" aria-labelledby="platform-badges" />
           </div>
         </section>
-        <section v-if="desktop" aria-labelledby="desktop-actions-title">
-          <h3 id="desktop-actions-title">Desktop Actions</h3>
+        <section v-if="desktop" class="mx-auto mt-6 max-w-215" aria-labelledby="desktop-actions-title">
+          <h3 id="desktop-actions-title" class="mb-2 text-lg font-medium">Desktop Actions</h3>
           <NativeFilePicker />
         </section>
-      </TabsContent>
-    </TabsRoot>
+    </div>
   </section>
 </template>
-
-<style scoped>
-.settings-tabs { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-.settings-nav { padding-inline: 14px; }
-.settings-tree { flex: 1; padding: 12px; overflow: hidden; }
-.settings { padding: 20px 24px; }
-.settings > section { max-width: 860px; }
-.settings > section + section { margin-block-start: 26px; }
-.settings h3 {
-  margin: 0 0 8px;
-  font-size: var(--fontSizeBase500);
-  line-height: var(--lineHeightBase500);
-  font-weight: var(--fontWeightSemibold);
-}
-.setting-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px 16px;
-  min-height: 62px;
-  padding-block: 12px;
-  border-block-end: 1px solid var(--colorNeutralStroke2);
-}
-.setting-row p { margin: 3px 0 0; }
-.setting-row strong { font-weight: var(--fontWeightSemibold); }
-.brand-choices { display: flex; align-items: center; gap: 8px; }
-.theme-choice { position: relative; cursor: pointer; }
-.mode-choices {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--colorNeutralStroke1);
-  border-radius: var(--borderRadiusLarge);
-  background: var(--colorNeutralBackground1);
-}
-.mode-choice {
-  display: block;
-  padding: 4px 8px;
-  border-radius: var(--borderRadiusMedium);
-  font-weight: var(--fontWeightSemibold);
-  transition: background-color var(--durationFast) var(--curveEasyEase);
-}
-.theme-choice:hover .mode-choice { background: var(--colorNeutralBackgroundHover); }
-.theme-choice :checked + .mode-choice {
-  background: var(--colorBrandBackground2);
-  color: var(--colorBrandForeground1);
-}
-.theme-choice :focus-visible + :is(.mode-choice, .swatch) {
-  outline: 2px solid var(--colorBrandForeground1);
-  outline-offset: 2px;
-}
-.swatch {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: 2px solid transparent;
-  border-radius: 50%;
-  transition: border-color var(--durationFast) var(--curveEasyEase);
-}
-.swatch::before { content: ''; width: 18px; height: 18px; border-radius: 50%; background: var(--swatch); }
-.theme-choice:hover .swatch { border-color: var(--colorNeutralStrokeAccessible); }
-.theme-choice :checked + .swatch { border-color: var(--colorBrandForeground1); }
-
-@media (max-width: 570px) {
-  .settings { padding-inline: 14px; }
-}
-@media (max-width: 460px) {
-  .setting-row { grid-template-columns: minmax(0, 1fr); justify-items: start; }
-}
-</style>

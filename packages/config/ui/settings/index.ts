@@ -1,28 +1,21 @@
-import { useNavigation } from '@satoriapp/ui'
+import { IconSettings24Filled, IconSettings24Regular } from '@iconify-prerendered/vue-fluent'
+import type {} from '@satoriapp/ui'
 import { defineComponent } from 'cordis'
 import { defineComponent as defineView, h, ref } from 'vue'
-import AppearanceStatus from './AppearanceStatus.vue'
 import SettingsPage from './SettingsPage.vue'
-
-const path = '/plugins'
 
 export default defineComponent({
   name: 'sad:settings-ui',
-  inject: ['rpc', 'page', 'slot'],
+  inject: ['rpc', 'page'],
   apply(ctx) {
-    const tab = ref<string | number>('plugins')
+    const tab = ref<'appearance' | 'storage' | 'plugins'>('appearance')
     const page = defineView(() => () => h(SettingsPage, {
       tab: tab.value,
-      'onUpdate:tab': (value: string | number) => { tab.value = value },
+      'onUpdate:tab': value => { tab.value = value },
     }))
-    const shortcut = defineView(() => {
-      const navigate = useNavigation()
-      return () => h(AppearanceStatus, { onOpen: () => {
-        tab.value = 'appearance'
-        navigate(path)
-      } })
+    ctx.page({
+      path: '/plugins', title: 'Settings', placement: 'bottom', layout: 'custom', component: page,
+      icon: IconSettings24Regular, activeIcon: IconSettings24Filled,
     })
-    ctx.page({ path, title: 'Settings', icon: 'Settings', placement: 'bottom', layout: 'custom', component: page })
-    ctx.slot({ name: 'system-actions', id: 'appearance', component: shortcut })
   },
 })

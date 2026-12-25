@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { FluentIcon, useTheme } from '@satoriapp/ui'
+import { MessageCircle } from '@lucide/vue'
+import { useTheme } from '@satoriapp/ui'
 
 defineProps<{ platform: string }>()
 const { showPlatformBadges } = useTheme()
@@ -17,27 +18,12 @@ function platformIcon(platform: string) {
 </script>
 
 <template>
-  <span v-if="showPlatformBadges" class="platform-badge" :title="platform" aria-hidden="true">
+  <span v-if="showPlatformBadges"
+    class="platform-badge absolute -right-[2px] -bottom-[2px] grid size-[18px] place-items-center rounded-full border-2 border-card bg-card text-primary dark:text-chart-1 [&_svg]:size-[12px]"
+    :title="platform" aria-hidden="true">
     <svg v-if="platformIcon(platform)" viewBox="0 0 24 24" fill="currentColor">
       <path :d="platformIcon(platform)" />
     </svg>
-    <FluentIcon v-else name="Chat" :size="11" />
+    <MessageCircle v-else />
   </span>
 </template>
-
-<style scoped>
-.platform-badge {
-  position: absolute;
-  right: -2px;
-  bottom: -2px;
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border: 2px solid var(--colorNeutralBackground1);
-  border-radius: 50%;
-  background: var(--colorNeutralBackground1);
-  color: var(--colorBrandForeground1);
-}
-.platform-badge svg { width: 12px; height: 12px; }
-</style>

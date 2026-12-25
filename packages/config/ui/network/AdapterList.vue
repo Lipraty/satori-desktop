@@ -1,94 +1,169 @@
 <script setup lang="ts">
+import { ChevronDown, ChevronRight, Plus, Settings2, X } from '@lucide/vue'
+import { resolveMedia } from '@satoriapp/element/attributes'
+import { Alert, AlertDescription, Avatar, AvatarFallback, AvatarImage, Button, Card, Dialog, DialogContent, DialogTitle, useContext, useRpc } from '@satoriapp/ui'
 import { computed, ref, useTemplateRef, watch } from 'vue'
-import { useRpc } from '@satoriapp/ui'
-import type { CatalogPlugin } from '../../shared/protocol.ts'
 import { useConfigTree } from '../useConfigEditor.ts'
-import EntryDetail from '../components/EntryDetail.vue'
-import NetworkAccounts from './NetworkAccounts.vue'
+import { loginName, statusLabel } from './login.ts'
+import NetworkEditor from './NetworkEditor.vue'
 
+const props = defineProps<{ adapterId?: string }>()
 const editor = useConfigTree()
-const { rpc, retry, snapshot, snapshotError, mutationError, busy, selectedId, mutate, config: { dirty } } = editor
+const mediaBase = useContext().get('mediaBase')!
+const { rpc, retry, snapshot, snapshotError, saveError, mutationError, busy, config: { values: configDrafts } } = editor
 const { value: accounts, status } = useRpc(() => rpc.call('adapter.logins', { watch: true }))
-const adapters = computed(() => snapshot.value?.entries.filter(entry => entry.adapter) ?? [])
-const selected = computed(() => adapters.value.find(entry => entry.id === selectedId.value) ?? adapters.value[0])
-const logins = computed(() => accounts.value?.filter(login => login.adapter_id === selected.value?.id))
+const networks = computed(() => snapshot.value?.entries.filter(entry => entry.adapter) ?? [])
 const catalog = computed(() => snapshot.value?.catalog.filter(plugin => plugin.adapter) ?? [])
-const picker = ref(false)
-const catalogPanel = useTemplateRef<HTMLElement>('catalog')
-watch(picker, value => { if (value) catalogPanel.value?.focus() }, { flush: 'post' })
-function add(plugin: CatalogPlugin) {
-  const id = 'plugin-' + crypto.getRandomValues(new Uint32Array(2)).join('-')
-  return mutate(undefined, () => rpc.call('config.create', { name: plugin.name, id, disabled: true }), () => {
-    picker.value = false
-    selectedId.value = id
-  })
+const picker = ref<'add' | 'manage'>()
+const target = ref<{ adapter_id?: string, sn?: number }>()
+if (props.adapterId) target.value = { adapter_id: props.adapterId }
+const entry = computed(() => {
+  const id = target.value?.adapter_id
+  if (id) return networks.value.find(network => network.id === id)
+})
+const selected = computed(() => {
+  const value = target.value
+  if (value) return accounts.value?.find(login => login.adapter_id === value.adapter_id && (value.sn === undefined || login.sn === value.sn))
+})
+const shared = computed(() => {
+  const id = entry.value?.id
+  return !!id && (accounts.value ?? []).filter(login => login.adapter_id === id).length > 1
+})
+const list = useTemplateRef('list')
+watch([() => entry.value?.id, () => selected.value?.sn], () => {
+  list.value?.querySelector('.raised')?.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
+
+function manage(id: string) {
+  picker.value = undefined
+  target.value = { adapter_id: id }
 }
 </script>
 
 <template>
-  <div v-if="snapshot && !snapshotError" class="config-editor">
-    <aside class="master-pane" aria-label="Connections">
-      <header class="master-header master-header--network">
-        <h3>Connections</h3>
-        <div class="toolbar">
-          <button v-if="catalog.length" type="button" class="fluent-button network-add" :disabled="busy" :aria-expanded="picker" @click="picker = true">Add connection</button>
+  <section class="panel h-full" aria-labelledby="network-title">
+    <header class="panel-header">
+      <h2 id="network-title" class="panel-title">Chat Network</h2>
+      <div class="flex items-center gap-2">
+        <Button type="button" variant="ghost" size="icon-sm" title="Manage networks" aria-label="Manage networks"
+          :disabled="!networks.length || !!snapshotError" @click="picker = 'manage'"><Settings2 /></Button>
+        <Button type="button" variant="outline" size="icon-sm" title="Add account" aria-label="Add account"
+          :disabled="busy || !snapshot || !!snapshotError || !!saveError" @click="picker = 'add'"><Plus /></Button>
+      </div>
+    </header>
+    <Alert v-if="saveError" variant="destructive" class="m-3 w-auto shrink-0">
+      <AlertDescription>{{ saveError }}</AlertDescription>
+    </Alert>
+    <div v-if="snapshot && !snapshotError" ref="list" class="accounts min-h-0 flex-1 scroll-pt-12 overflow-y-auto px-5 pb-4 max-sm:px-3">
+      <Card v-if="entry && !selected" :key="entry.id" class="raised gap-0 py-0" aria-label="Network setup">
+        <header class="flex items-center justify-between gap-2 px-4 py-3">
+          <h3 class="truncate text-base font-semibold">{{ entry.label ?? entry.name }}</h3>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="Close" @click="target = undefined"><X /></Button>
+        </header>
+        <NetworkEditor :entry="entry" :editor="editor" :shared="shared" />
+      </Card>
+      <p v-if="status === 'pending'" class="py-4 text-sm text-muted-foreground" role="status">Loading accounts…</p>
+      <Alert v-else-if="status === 'failed' || status === 'cancelled'" class="my-4" variant="destructive">
+        <AlertDescription>Accounts are unavailable.</AlertDescription>
+      </Alert>
+      <p v-else-if="!accounts?.length && !entry" class="py-12 text-center text-muted-foreground">No accounts yet.{{ saveError ? '' : ' Use + to add one.' }}</p>
+      <template v-if="accounts?.length">
+        <div class="columns labels sticky top-0 z-10 border-b bg-card py-2.5 text-xs font-medium text-muted-foreground" aria-hidden="true">
+          <span>Account</span><span>Platform</span><span class="user-id">User ID</span><span>Status</span>
         </div>
-        <section v-if="picker" ref="catalog" class="catalog" aria-label="Connection catalog" tabindex="-1">
-          <div class="catalog-header">
-            <strong>Add connection</strong>
-            <button type="button" class="fluent-button" :disabled="busy" @click="picker = false">Cancel</button>
+        <div role="list" aria-label="Accounts">
+          <Card v-for="login in accounts" :key="`${login.adapter_id}:${login.sn}`" role="listitem"
+            class="row gap-0 py-0" :class="{ raised: selected === login }">
+            <Button type="button" variant="ghost" class="columns h-auto w-full rounded-xl py-3 text-left font-normal focus-visible:ring-inset"
+              :aria-expanded="selected === login" @click="target = selected === login ? undefined : { adapter_id: login.adapter_id, sn: login.sn }">
+              <strong class="flex min-w-0 items-center gap-2.5 text-[15px] leading-5 font-medium">
+                <Avatar :key="login.user?.avatar" class="size-9" aria-hidden="true">
+                  <AvatarImage v-if="login.user?.avatar" :src="resolveMedia(login.user.avatar, mediaBase)" alt="" />
+                  <AvatarFallback class="text-sm">{{ loginName(login).match(/\S/u)?.[0].toLocaleUpperCase() }}</AvatarFallback>
+                </Avatar>
+                <span class="truncate" :title="loginName(login)">{{ loginName(login) }}</span>
+                <span v-if="login.adapter_id && configDrafts.has(login.adapter_id)" class="size-1.5 shrink-0 rounded-full bg-primary" title="Unsaved changes" />
+              </strong>
+              <span class="platform truncate">{{ login.native ? 'Satori IM' : login.platform }}</span>
+              <span class="user-id truncate font-mono text-xs text-muted-foreground" :title="login.user?.id">{{ login.user?.id || '—' }}</span>
+              <span class="status flex items-center gap-2 text-[13px] text-muted-foreground">
+                <span class="size-1.5 shrink-0 rounded-full" :class="login.status === 1 ? 'bg-emerald-500' : login.status === 0 ? 'bg-muted-foreground/50' : 'bg-amber-500'" />
+                {{ statusLabel(login.status) }}
+              </span>
+              <ChevronDown class="chevron size-4 text-muted-foreground transition-transform" :class="{ 'rotate-180': selected === login }" />
+            </Button>
+            <template v-if="selected === login">
+              <NetworkEditor v-if="entry" :entry="entry" :editor="editor" :login="login" :shared="shared" />
+              <p v-else class="border-t p-4 text-sm text-muted-foreground">No local settings for this account.</p>
+            </template>
+          </Card>
+        </div>
+      </template>
+      <Dialog :open="!!picker" @update:open="open => { if (!open) picker = undefined }">
+        <DialogContent v-if="picker" :aria-describedby="undefined">
+          <DialogTitle>{{ picker === 'add' ? 'Add account' : 'Manage networks' }}</DialogTitle>
+          <Alert v-if="saveError || mutationError && !mutationError.id" variant="destructive">
+            <AlertDescription>{{ saveError ?? mutationError?.message }}</AlertDescription>
+          </Alert>
+          <div class="max-h-[60vh] overflow-auto">
+            <template v-if="picker === 'add'">
+              <Button v-for="plugin in catalog" :key="plugin.name" type="button" variant="ghost"
+                class="h-auto min-h-10 w-full flex-col items-start gap-0.5 rounded-lg px-3 py-2 text-left whitespace-normal" :disabled="busy || !!saveError" @click="editor.create(plugin.name, false, undefined, manage)">
+                <strong class="break-all font-medium">{{ plugin.label ?? plugin.name }}</strong>
+                <code v-if="plugin.label && plugin.label !== plugin.name" class="break-all text-xs text-muted-foreground">{{ plugin.name }}</code>
+              </Button>
+              <p v-if="!catalog.length" class="text-muted-foreground">No chat networks are available to add.</p>
+            </template>
+            <template v-else>
+              <Button v-for="network in networks" :key="network.id" type="button" variant="ghost"
+                class="h-auto w-full justify-start gap-3 rounded-lg px-3 py-2 text-left" @click="manage(network.id)">
+                <span class="grid min-w-0 flex-1">
+                  <span class="truncate">{{ network.label ?? network.name }}</span>
+                  <code class="truncate text-xs text-muted-foreground">{{ network.id }}</code>
+                </span>
+                <span v-if="configDrafts.has(network.id)" class="size-1.5 rounded-full bg-primary" title="Unsaved changes" />
+                <span class="text-xs text-muted-foreground">{{ network.state }}</span><ChevronRight />
+              </Button>
+            </template>
           </div>
-          <ul class="catalog-list">
-            <li v-for="plugin in catalog" :key="plugin.name">
-              <button type="button" class="catalog-option" :disabled="busy" @click="add(plugin)">
-                <strong>{{ plugin.label ?? plugin.name }}</strong>
-                <code v-if="plugin.label && plugin.label !== plugin.name">{{ plugin.name }}</code>
-              </button>
-            </li>
-          </ul>
-        </section>
-        <p v-if="mutationError && !mutationError.id" class="fluent-alert" role="alert">{{ mutationError.message }}</p>
-      </header>
-      <ul v-if="adapters.length" class="tree-list" aria-label="Configured connections">
-        <li v-for="entry in adapters" :key="entry.id">
-          <button
-            type="button" class="tree-row adapter-row" :aria-current="selected?.id === entry.id ? 'true' : undefined"
-            @click="selectedId = entry.id"
-          >
-            <span class="status-dot" :data-state="entry.state" aria-hidden="true" />
-            <span class="tree-text">
-              <span class="tree-label">{{ entry.label ?? entry.name }}</span>
-              <code class="fluent-caption tree-id">{{ entry.id }}</code>
-            </span>
-            <span class="fluent-visually-hidden">{{ entry.state }}</span>
-            <span v-if="dirty.has(entry.id)" class="dirty-dot" title="Unsaved changes">
-              <span class="fluent-visually-hidden">Unsaved changes</span>
-            </span>
-          </button>
-        </li>
-      </ul>
-      <p v-else class="tree-empty fluent-caption">No connections yet.</p>
-    </aside>
-    <EntryDetail v-if="selected" :key="`${selected.id}/${selected.name}`" :entry="selected" :editor="editor" overview="Account">
-      <NetworkAccounts :logins="logins" :loading="status === 'pending'" />
-      <sad-slot v-if="logins?.length" name="network-account" :match="selected.name" single :logins="logins" class="account-contribution" />
-    </EntryDetail>
-    <p v-else class="fluent-caption detail-empty">Select a connection to inspect it.</p>
-  </div>
-  <div v-else-if="snapshotError" class="snapshot-message">
-    <p role="alert">{{ snapshotError }}</p>
-    <button type="button" class="fluent-button" :disabled="busy" @click="retry">Retry</button>
-  </div>
-  <p v-else class="snapshot-message fluent-caption" role="status">Loading connections…</p>
+        </DialogContent>
+      </Dialog>
+    </div>
+    <div v-else-if="snapshotError" class="space-y-3 p-3">
+      <Alert variant="destructive"><AlertDescription>{{ snapshotError }}</AlertDescription></Alert>
+      <Button type="button" variant="outline" :disabled="busy" @click="retry">Retry</Button>
+    </div>
+    <p v-else class="p-3 text-xs text-muted-foreground" role="status">Loading chat networks…</p>
+  </section>
 </template>
 
-<style scoped src="../editor.css"></style>
 <style scoped>
-.account-contribution { margin-block-start: 16px; }
-.master-header--network { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-.master-header--network .toolbar { justify-self: end; padding-inline-start: 8px; border-inline-start: 1px solid var(--colorNeutralStroke2); }
-.master-header--network > .catalog, .master-header--network > .fluent-alert { grid-column: 1 / -1; }
-.network-add { padding-inline: 8px; border-color: transparent; background: transparent; }
-.adapter-row { width: 100%; padding-inline: 8px; border: 0; background: transparent; text-align: start; }
-.adapter-row[aria-current="true"] { background: var(--colorBrandBackground2); color: var(--colorBrandForeground1); }
+.accounts { container-type: inline-size; }
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, .7fr) minmax(0, 1.5fr) 7rem 1rem;
+  align-items: center;
+  gap: 1rem;
+  padding-inline: .75rem;
+}
+.row:not(.raised) { border-radius: 0; box-shadow: none; }
+.row:not(.raised) + .row:not(.raised) { border-top: 1px solid var(--border); }
+.row { transition: margin .2s, box-shadow .2s; }
+.raised {
+  margin: .8rem -.5rem;
+  padding-inline: .5rem;
+}
+@container (width < 680px) {
+  .columns { grid-template-columns: minmax(0, 1fr) minmax(0, .7fr) 7rem 1rem; gap: .125rem .5rem; }
+  .labels .user-id { display: none; }
+  .row .user-id { grid-area: 2 / 1 / auto / 3; }
+}
+@container (width < 480px) {
+  .columns { grid-template-columns: minmax(0, 1fr) auto 1rem; padding-inline: .5rem; gap: .25rem .5rem; }
+  .labels { display: none; }
+  .platform { grid-area: 2 / 1; font-size: .75rem; color: var(--muted-foreground); }
+  .row .user-id { grid-area: 3 / 1 / auto / -1; }
+  .status { grid-area: 1 / 2 / 3; }
+  .chevron { grid-area: 1 / 3 / 3; }
+}
 </style>

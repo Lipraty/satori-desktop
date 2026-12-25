@@ -1,13 +1,19 @@
 <script setup lang="ts">
-import { resolveMedia } from '@satoriapp/element'
-import { useContext, useNavigation, usePages, useRpc } from '@satoriapp/ui'
-import { computed, onScopeDispose, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
-import type { PersonFriend, PersonLogin } from '../../shared/protocol.ts'
+import { RefreshCw, Search, UserPlus } from '@lucide/vue'
+import { Alert, AlertDescription, Button, Card, Input, NativeSelect, NativeSelectOption, Tabs, TabsContent, TabsList, TabsTrigger, useNavigation, usePages } from '@satoriapp/ui'
+import { computed, onScopeDispose, ref, shallowReactive, watch } from 'vue'
+import { Universal } from '@satoriapp/protocol'
+import { accountLabel, displayName, loginKey, type ConversationTarget } from '../../shared/protocol.ts'
+import ChatAvatar from '../components/ChatAvatar.vue'
+import PersonGroup from '../components/PersonGroup.vue'
 import PlatformBadge from '../components/PlatformBadge.vue'
+import { useDirectoryPage } from '../composables/useDirectoryPage.ts'
+import { useIM } from '../composables/useIM.ts'
+import { useLogins } from '../composables/useLogins.ts'
 
 interface ContactSource {
-  identity: string
-  friends: PersonFriend[]
+  status: Universal.Status
+  friends: Universal.Friend[]
   loading: boolean
   error: string
   cancel?: () => void
@@ -15,35 +21,56 @@ interface ContactSource {
 
 interface Contact {
   key: string
-  login: PersonLogin
-  user: NonNullable<PersonFriend['user']>
+  login: Universal.Login
+  user: Universal.User
   name: string
 }
 
-const ctx = useContext()
-const rpc = ctx.rpc
+const im = useIM()
 const navigate = useNavigation()
 const pages = usePages()
 const chatPage = computed(() => pages.value.find(page => page.id === 'chat'))
-const mediaBase = ctx.get('mediaBase') ?? '/media/internal/'
-const query = shallowRef({ watch: true })
-const { value: loginList, status: loginStatus, error: loginFailure } = useRpc(() => rpc.call('login.list', query.value))
-const loginError = computed(() => {
-  const cause = loginFailure.value
-  if (cause !== undefined) return cause instanceof Error ? cause.message : String(cause)
-  return loginStatus.value === 'cancelled' ? 'Host connection lost.' : ''
-})
-const logins = computed(() => loginError.value ? undefined : loginList.value)
-const sources = shallowReactive(new Map<number, ContactSource>())
+const { logins: identities, loginError, retry } = useLogins(im)
+const logins = computed(() => loginError.value ? undefined : identities.value)
+const sources = shallowReactive(new Map<string, ContactSource>())
+const directory = ref<'contacts' | 'groups'>('contacts')
 const search = ref('')
+watch(directory, () => { search.value = '' }, { flush: 'sync' })
 const adapter = ref<string | null>(null)
 const selectedKey = ref('')
-const brokenAvatars = ref(new Set<string>())
 const opening = ref(false)
 const openError = ref('')
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
 let disposed = false
 let openingCall: { cancel(): void } | undefined
+
+const groupAccounts = computed(() => (logins.value ?? []).filter(login => login.features?.includes('guild.list')))
+const groupAccountId = ref<string>()
+const groupId = ref<string>()
+watch(groupAccounts, next => {
+  if (!next.some(login => loginKey(login) === groupAccountId.value)) groupAccountId.value = next[0] && loginKey(next[0])
+}, { immediate: true, flush: 'sync' })
+watch(groupAccountId, () => { groupId.value = undefined }, { flush: 'sync' })
+const groupLogin = computed(() => groupAccounts.value.find(login => loginKey(login) === groupAccountId.value))
+const groupScope = computed(() => {
+  const login = groupLogin.value
+  if (login && directory.value === 'groups') return JSON.stringify([loginKey(login), login.status])
+})
+const { items: groups, loading: loadingGroups, error: groupError, hasMore: moreGroups, load: loadGroups } = useDirectoryPage<Universal.Guild>(
+  () => groupScope.value,
+  next => im.login(groupLogin.value!).getGuildList(next),
+  guild => guild.id,
+)
+const visibleGroups = computed(() => {
+  const query = search.value.trim().toLocaleLowerCase()
+  return groupLogin.value
+    ? groups.value.filter(guild => !query || (guild.name || guild.id).toLocaleLowerCase().includes(query)) : []
+})
+const selectedGroup = computed(() => visibleGroups.value.find(guild => guild.id === groupId.value) ?? visibleGroups.value[0])
+
+function openGroupChannel(target: ConversationTarget) {
+  if (chatPage.value) navigate(chatPage.value.path, { target })
+}
 
 const connections = computed(() => {
   const adapters = new Set((logins.value ?? []).map(login => login.adapter))
@@ -52,128 +79,111 @@ const connections = computed(() => {
 const visibleLogins = computed(() => (logins.value ?? []).filter(login =>
   adapter.value === null || login.adapter === adapter.value,
 ))
-const loading = computed(() => visibleLogins.value.some(login => sources.get(login.sn)?.loading))
-const loadErrors = computed(() => visibleLogins.value.flatMap(login => {
-  const error = sources.get(login.sn)?.error
-  return error ? [{ sn: login.sn, label: accountName(login), error }] : []
+const contactLogins = computed(() => visibleLogins.value.filter(login => sources.has(loginKey(login))))
+const loading = computed(() => contactLogins.value.some(login => sources.get(loginKey(login))?.loading))
+const loadErrors = computed(() => contactLogins.value.flatMap(login => {
+  const error = sources.get(loginKey(login))?.error
+  return error ? [{ login, error }] : []
 }))
 const contacts = computed(() => {
   const query = search.value.trim().toLocaleLowerCase()
   const result: Contact[] = []
-  for (const login of visibleLogins.value) {
-    for (const friend of sources.get(login.sn)?.friends ?? []) {
+  for (const login of contactLogins.value) {
+    for (const friend of sources.get(loginKey(login))?.friends ?? []) {
       const user = friend.user
       if (!user?.id) continue
-      const name = friend.nick || user.name || user.nick || user.id
+      const name = friend.nick || displayName(user)
       if (query && !name.toLocaleLowerCase().includes(query) && !user.id.toLocaleLowerCase().includes(query)) continue
-      result.push({ key: `${login.sn}:${user.id}`, login, user, name })
+      result.push({ key: JSON.stringify([loginKey(login), user.id]), login, user, name })
     }
   }
-  return result.sort((a, b) => collator.compare(a.name, b.name) || a.login.sn - b.login.sn || collator.compare(a.user.id, b.user.id))
+  return result.sort((a, b) => collator.compare(a.name, b.name) || collator.compare(a.key, b.key))
 })
 const selected = computed(() => contacts.value.find(contact => contact.key === selectedKey.value) ?? contacts.value[0])
+const canOpenContact = computed(() => !!chatPage.value && selected.value?.login.status === Universal.Status.ONLINE
+  && selected.value.login.features.includes('user.channel.create'))
 watch(() => selected.value?.key, () => { openError.value = '' })
-watch(contacts, next => {
-  if (!brokenAvatars.value.size) return
-  const avatars = new Set(next.map(contact => contact.user.avatar))
-  for (const avatar of brokenAvatars.value) if (!avatars.has(avatar)) brokenAvatars.value.delete(avatar)
-})
 
-function accountName(login: PersonLogin) {
-  return login.user?.name || login.user?.id || `${login.platform} #${login.sn}`
-}
-
-function identity(login: PersonLogin) {
-  return JSON.stringify([login.platform, login.user?.id, login.adapter])
-}
-
-function acceptLogins(next: readonly PersonLogin[]) {
+function acceptLogins(next: readonly Universal.Login[]) {
   if (adapter.value !== null && !next.some(login => login.adapter === adapter.value)) adapter.value = null
-  const eligible = next.filter(login => login.status === 1 && login.features.includes('friend.list'))
-  for (const [sn, source] of sources) {
-    const login = eligible.find(item => item.sn === sn)
-    if (!login || source.identity !== identity(login)) {
+  const eligible = next.filter(login => login.features.includes('friend.list'))
+  const byId = new Map(eligible.map(login => [loginKey(login), login]))
+  for (const [id, source] of sources) {
+    const login = byId.get(id)
+    if (!login || source.status !== login.status) {
       source.cancel?.()
-      sources.delete(sn)
+      sources.delete(id)
     }
   }
-  for (const login of eligible) {
-    if (sources.has(login.sn)) continue
-    const source = reactive<ContactSource>({ identity: identity(login), friends: [], loading: true, error: '' })
-    sources.set(login.sn, source)
-    void loadFriends(login, source)
+  for (const [id, login] of byId) {
+    if (sources.has(id)) continue
+    sources.set(id, shallowReactive<ContactSource>({ status: login.status, friends: [], loading: false, error: '' }))
+    void loadFriends(login)
   }
 }
 
-async function loadFriends(login: PersonLogin, source: ContactSource) {
+function refreshContacts() {
+  for (const login of contactLogins.value) void loadFriends(login)
+}
+
+watch(directory, value => {
+  if (value !== 'contacts') return
+  for (const login of contactLogins.value) {
+    if (!sources.get(loginKey(login))?.friends.length) void loadFriends(login)
+  }
+})
+
+async function loadFriends(login: Universal.Login) {
+  const id = loginKey(login)
+  const source = sources.get(id)
+  if (!source || source.loading) return
+  source.loading = true
+  source.error = ''
   let next: string | undefined
-  const seen = new Set<string>()
+  const friends = new Map<string, Universal.Friend>()
   const cursors = new Set<string>()
   try {
     do {
-      const call = rpc.call('friend.list', { login: { sn: login.sn }, body: next === undefined ? {} : { next } })
+      const call = im.login(login).getFriendList(next)
       source.cancel = () => call.cancel()
       const page = await call
-      source.cancel = undefined
-      if (disposed || sources.get(login.sn) !== source) return
+      if (disposed || sources.get(id) !== source) return
       for (const friend of page.data) {
         const id = friend.user?.id
-        if (!id || seen.has(id)) continue
-        seen.add(id)
-        source.friends.push(friend)
+        if (id) friends.set(id, friend)
       }
       next = page.next
       if (next && cursors.has(next)) throw new Error('Contact pagination did not advance.')
       if (next) cursors.add(next)
     } while (next)
+    source.friends = [...friends.values()]
   } catch (cause) {
-    if (!disposed && sources.get(login.sn) === source)
-      source.error = cause instanceof Error ? cause.message : String(cause)
+    source.error = cause instanceof Error ? cause.message : String(cause)
   } finally {
     source.cancel = undefined
-    if (!disposed && sources.get(login.sn) === source) source.loading = false
+    source.loading = false
   }
 }
 
-function retryFriends(sn: number) {
-  const login = logins.value?.find(item => item.sn === sn && item.status === 1 && item.features.includes('friend.list'))
-  if (!login) return
-  sources.get(sn)?.cancel?.()
-  const source = reactive<ContactSource>({ identity: identity(login), friends: [], loading: true, error: '' })
-  sources.set(sn, source)
-  void loadFriends(login, source)
-}
-
-function initials(name: string) {
-  const match = /^\s*(\S)\S*(?:\s+(\S))?/u.exec(name)
-  return match ? (match[1] + (match[2] ?? '')).toLocaleUpperCase() : '#'
-}
-
-function avatarUrl(avatar?: string) {
-  if (!avatar || brokenAvatars.value.has(avatar)) return
-  return resolveMedia(avatar, mediaBase)
-}
-
 async function openConversation(contact: Contact) {
-  if (opening.value || !chatPage.value) return
+  if (opening.value || !canOpenContact.value) return
   selectedKey.value = contact.key
-  const source = sources.get(contact.login.sn)
+  const id = loginKey(contact.login)
+  const source = sources.get(id)
   opening.value = true
   openError.value = ''
   try {
-    const call = rpc.call('user.channel.create', {
-      login: { sn: contact.login.sn }, body: { user_id: contact.user.id },
-    })
+    const call = im.login(contact.login).createDirectChannel(contact.user.id)
     openingCall = call
-    const result = await call
-    if (disposed || selected.value?.key !== contact.key || sources.get(contact.login.sn) !== source) return
+    const channel = await call
+    if (disposed || directory.value !== 'contacts' || selected.value?.key !== contact.key || sources.get(id) !== source) return
     if (!chatPage.value) {
       openError.value = 'The chat page is no longer available.'
       return
     }
-    navigate(chatPage.value.path, { conversationId: result.conversation_id })
+    navigate(chatPage.value.path, { target: { login: contact.login, channel, user: contact.user } satisfies ConversationTarget })
   } catch (cause) {
-    if (!disposed && selected.value?.key === contact.key && sources.get(contact.login.sn) === source)
+    if (!disposed && selected.value?.key === contact.key && sources.get(id) === source)
       openError.value = cause instanceof Error ? cause.message : String(cause)
   } finally {
     openingCall = undefined
@@ -190,137 +200,134 @@ onScopeDispose(() => {
 </script>
 
 <template>
-  <div class="person">
-    <nav class="fluent-panel contacts" aria-label="Contacts">
-      <header class="contacts-toolbar">
-        <input v-model="search" class="fluent-input" type="search" aria-label="Search contacts" placeholder="Search">
-        <select v-model="adapter" class="fluent-input connection-filter" aria-label="Filter connections">
-          <option :value="null">All</option>
-          <option v-for="connection in connections" :key="connection.id ?? ''" :value="connection.id">{{ connection.label }}</option>
-        </select>
+  <section class="panel grid h-full grid-cols-[260px_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] max-[760px]:grid-cols-[minmax(148px,32%)_minmax(0,1fr)] max-[565px]:grid-cols-1 max-[565px]:grid-rows-[auto_minmax(150px,32%)_minmax(0,1fr)]" aria-labelledby="person-title">
+    <header class="panel-header col-span-full grid grid-cols-[1fr_min(40%,24rem)_1fr] max-[565px]:gap-1 max-[565px]:px-2">
+      <h2 id="person-title" class="panel-title truncate max-[565px]:text-base">My Person</h2>
+      <div class="relative">
+        <Search class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input v-model="search" type="search" class="pl-9" :aria-label="`Search ${directory}`" placeholder="Search" />
+      </div>
+      <span class="justify-self-end" title="Adding friends is not supported yet.">
+        <Button type="button" variant="outline" size="icon-sm" aria-label="Add friend" disabled><UserPlus /></Button>
+      </span>
+    </header>
+    <Tabs v-model="directory" as="nav" class="min-h-0 min-w-0 gap-0 border-r max-[565px]:border-r-0 max-[565px]:border-b" aria-label="Directory">
+      <header class="grid shrink-0 gap-3 border-b p-3 max-[760px]:p-1.5">
+        <TabsList variant="line" class="w-full" aria-label="Directory">
+          <TabsTrigger value="contacts" class="min-w-0 flex-1 after:bg-primary data-active:text-primary">Contacts</TabsTrigger>
+          <TabsTrigger value="groups" class="min-w-0 flex-1 after:bg-primary data-active:text-primary">Groups</TabsTrigger>
+        </TabsList>
+        <div v-if="directory === 'contacts'" class="flex min-w-0 items-center gap-1">
+          <NativeSelect :model-value="adapter" class="min-w-0 flex-1" aria-label="Filter connections"
+            @update:model-value="adapter = $event === null ? null : String($event)">
+            <NativeSelectOption :value="null">All</NativeSelectOption>
+            <NativeSelectOption v-for="connection in connections" :key="connection.id" :value="connection.id">{{ connection.label }}</NativeSelectOption>
+          </NativeSelect>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="Refresh contacts" title="Refresh contacts"
+            :disabled="loading || !contactLogins.length" @click="refreshContacts">
+            <RefreshCw :class="{ 'motion-safe:animate-spin': loading }" />
+          </Button>
+        </div>
+        <NativeSelect v-else :model-value="groupAccountId" class="w-full min-w-0" aria-label="Group account" :disabled="!groupAccounts.length"
+          @update:model-value="groupAccountId = String($event)">
+          <NativeSelectOption v-for="login in groupAccounts" :key="loginKey(login)" :value="loginKey(login)">
+            {{ accountLabel(login) }}
+          </NativeSelectOption>
+        </NativeSelect>
       </header>
-      <div class="contact-list">
-        <button
-          v-for="contact in contacts" :key="contact.key" type="button" class="contact-row"
-          :aria-current="contact.key === selected?.key ? 'true' : undefined" @click="selectedKey = contact.key"
-        >
-          <span class="avatar-wrap">
-            <span class="avatar" aria-hidden="true">
-              <img v-if="avatarUrl(contact.user.avatar)" :src="avatarUrl(contact.user.avatar)" alt="" @error="contact.user.avatar && brokenAvatars.add(contact.user.avatar)">
-              <template v-else>{{ initials(contact.name) }}</template>
+      <div class="min-h-0 flex-1 overflow-auto p-2">
+        <TabsContent value="groups">
+          <Button
+            v-for="guild in visibleGroups" :key="guild.id" type="button" variant="ghost"
+            class="h-auto min-h-14 w-full justify-start gap-2.5 rounded-lg p-2 text-left"
+            :class="guild.id === selectedGroup?.id ? 'bg-accent text-accent-foreground' : ''"
+            :aria-current="guild.id === selectedGroup?.id ? 'true' : undefined" @click="groupId = guild.id"
+          >
+            <span v-if="groupLogin" class="relative block shrink-0">
+              <ChatAvatar class="size-10 font-semibold" :name="guild.name || guild.id" :avatar="guild.avatar" />
+              <PlatformBadge :platform="groupLogin.platform!" />
             </span>
-            <PlatformBadge :platform="contact.login.platform ?? ''" />
+            <strong class="min-w-0 flex-1 truncate text-left font-medium">{{ guild.name || guild.id }}</strong>
+          </Button>
+          <p v-if="loadingGroups" class="m-2 text-xs text-muted-foreground" role="status">Loading groups…</p>
+          <Alert v-else-if="groupError" variant="destructive" class="m-2 w-auto [overflow-wrap:anywhere]">
+            <AlertDescription class="text-xs">{{ groupError }}</AlertDescription>
+          </Alert>
+          <p v-else-if="logins && !groupAccounts.length" class="m-2 text-xs text-muted-foreground">No accounts support group browsing.</p>
+          <p v-else-if="logins && !visibleGroups.length" class="m-2 text-xs text-muted-foreground">
+            {{ search.trim() ? 'No matching groups.' : moreGroups ? 'No groups on this page.' : 'No joined groups.' }}
+          </p>
+          <div v-if="moreGroups || groupError" class="m-2">
+            <Button type="button" variant="outline" size="sm" :disabled="loadingGroups" @click="loadGroups">
+              {{ groupError ? 'Retry groups' : 'Load more groups' }}
+            </Button>
+          </div>
+        </TabsContent>
+        <TabsContent value="contacts">
+          <Button
+            v-for="contact in contacts" :key="contact.key" type="button" variant="ghost"
+            class="h-auto min-h-14 w-full justify-start gap-2.5 rounded-lg p-2 text-left"
+            :class="contact.key === selected?.key ? 'bg-accent text-accent-foreground' : ''"
+            :aria-current="contact.key === selected?.key ? 'true' : undefined" @click="selectedKey = contact.key"
+          >
+            <span class="relative block shrink-0">
+              <ChatAvatar class="size-10 font-semibold" :name="contact.name" :avatar="contact.user.avatar" />
+              <PlatformBadge :platform="contact.login.platform!" />
+            </span>
+            <strong class="min-w-0 flex-1 truncate text-left font-medium">{{ contact.name }}</strong>
+          </Button>
+          <div v-for="{ login, error } in loadErrors" :key="loginKey(login)" class="m-2">
+            <Alert variant="destructive" class="[overflow-wrap:anywhere]">
+              <AlertDescription class="text-xs">Could not load contacts for {{ displayName(login.user!) }}. {{ error }}</AlertDescription>
+            </Alert>
+            <Button type="button" variant="outline" size="sm" class="mt-2" @click="loadFriends(login)">Retry contacts</Button>
+          </div>
+          <p v-if="loading" class="m-2 text-xs text-muted-foreground" role="status">Loading contacts…</p>
+          <p v-else-if="logins && !contacts.length && !loadErrors.length" class="m-2 text-xs text-muted-foreground" role="status">
+            {{ !contactLogins.length ? 'No accounts support contacts.' : search.trim() ? 'No matching contacts.' : 'No contacts. Refresh to check again.' }}
+          </p>
+        </TabsContent>
+        <div v-if="loginError" class="m-2">
+          <Alert variant="destructive" class="[overflow-wrap:anywhere]">
+            <AlertDescription class="text-xs">Could not load connections. {{ loginError }}</AlertDescription>
+          </Alert>
+          <Button type="button" variant="outline" size="sm" class="mt-2" @click="retry">Retry connections</Button>
+        </div>
+        <p v-else-if="!logins" class="m-2 text-xs text-muted-foreground" role="status">Loading connections…</p>
+      </div>
+    </Tabs>
+
+    <section class="flex min-h-0 min-w-0 bg-muted/30" :aria-label="directory === 'contacts' ? 'Contact details' : 'Group details'">
+      <div class="flex min-h-0 flex-1 items-start overflow-auto p-6 max-[565px]:p-3">
+        <template v-if="directory === 'groups'">
+          <Card v-if="groupLogin && selectedGroup" class="mx-auto w-full max-w-[480px] px-6 max-[565px]:px-4">
+            <PersonGroup :key="JSON.stringify([loginKey(groupLogin), selectedGroup.id])" :login="groupLogin" :guild="selectedGroup"
+              :can-open="!!chatPage" @open="openGroupChannel" />
+          </Card>
+          <p v-else class="mx-auto text-center text-xs text-muted-foreground" role="status">Choose a group to see its channels and members.</p>
+        </template>
+        <Card v-else-if="selected" role="article" class="m-auto w-full max-w-64 items-center gap-4 px-6 text-center max-[565px]:px-4">
+          <span class="relative block shrink-0">
+            <ChatAvatar class="size-20 text-2xl font-semibold" :name="selected.name" :avatar="selected.user.avatar" />
+            <PlatformBadge :platform="selected.login.platform!" />
           </span>
-          <strong class="contact-name">{{ contact.name }}</strong>
-        </button>
-        <div v-if="loginError" class="list-message">
-          <p class="fluent-alert" role="alert">Could not load connections. {{ loginError }}</p>
-          <button type="button" class="fluent-button" @click="query = { watch: true }">Retry connections</button>
-        </div>
-        <p v-else-if="!logins" class="list-message fluent-caption" role="status">Loading connections…</p>
-        <div v-for="failure in loadErrors" :key="failure.sn" class="list-message">
-          <p class="fluent-alert" role="alert">Could not load contacts for {{ failure.label }}. {{ failure.error }}</p>
-          <button type="button" class="fluent-button" @click="retryFriends(failure.sn)">Retry contacts</button>
-        </div>
-        <p v-if="loading" class="list-message fluent-caption" role="status">Loading contacts…</p>
-        <p v-else-if="logins && !contacts.length && !loadErrors.length" class="list-message fluent-caption" role="status">
-          {{ search.trim() || adapter !== null ? 'No matching contacts.' : 'No contacts available from online connections.' }}
+          <h2 class="max-w-full text-xl font-semibold [overflow-wrap:anywhere]">{{ selected.name }}</h2>
+          <p v-if="logins && logins.length > 1" class="text-xs text-muted-foreground">
+            Send as {{ accountLabel(selected.login) }}
+          </p>
+          <Button type="button" class="max-w-full min-w-40" :disabled="opening || !canOpenContact" @click="openConversation(selected)">
+            {{ opening ? 'Opening…' : 'Send message' }}
+          </Button>
+          <p v-if="!chatPage" class="max-w-full text-xs text-muted-foreground [overflow-wrap:anywhere]">The chat page is not available.</p>
+          <p v-else-if="!canOpenContact" class="max-w-full text-xs text-muted-foreground">Direct chats are unavailable for this account.</p>
+          <Alert v-if="openError" variant="destructive" class="[overflow-wrap:anywhere]">
+            <AlertDescription class="text-xs">{{ openError }}</AlertDescription>
+          </Alert>
+        </Card>
+        <p v-else class="m-auto text-center text-xs text-muted-foreground" role="status">
+          {{ loading || !logins && !loginError ? 'Loading contacts…' : 'Choose a contact to start a conversation.' }}
         </p>
       </div>
-    </nav>
-
-    <section class="fluent-panel person-workspace" aria-label="Contact details">
-      <article v-if="selected" class="contact-card">
-        <span class="avatar-wrap card-avatar-wrap">
-          <span class="avatar card-avatar" aria-hidden="true">
-            <img v-if="avatarUrl(selected.user.avatar)" :src="avatarUrl(selected.user.avatar)" alt="" @error="selected.user.avatar && brokenAvatars.add(selected.user.avatar)">
-            <template v-else>{{ initials(selected.name) }}</template>
-          </span>
-          <PlatformBadge :platform="selected.login.platform ?? ''" />
-        </span>
-        <h2>{{ selected.name }}</h2>
-        <button type="button" class="fluent-button fluent-button--brand message-button" :disabled="opening || !chatPage" @click="openConversation(selected)">
-          {{ opening ? 'Opening…' : 'Send message' }}
-        </button>
-        <p v-if="!chatPage" class="fluent-caption open-error">The chat page is not available.</p>
-        <p v-if="openError" class="fluent-alert open-error" role="alert">{{ openError }}</p>
-      </article>
-      <p v-else class="fluent-caption workspace-empty" role="status">
-        {{ loading || !logins && !loginError ? 'Loading contacts…' : 'Choose a contact to start a conversation.' }}
-      </p>
     </section>
-  </div>
+  </section>
 </template>
-
-<style scoped>
-.person { display: grid; grid-template: minmax(0, 1fr) / 260px minmax(0, 1fr); gap: 5px; min-height: 0; }
-.contacts-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; padding: 10px 8px; border-block-end: 1px solid var(--colorNeutralStroke2); }
-.contacts-toolbar input, .connection-filter { width: 100%; }
-.connection-filter { color: var(--colorNeutralForeground2); }
-.contact-list { min-height: 0; padding: 8px; overflow: auto; }
-.contact-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 56px;
-  padding: 8px;
-  border: 0;
-  border-radius: var(--borderRadiusLarge);
-  background: transparent;
-  text-align: start;
-  transition: background-color var(--durationFast) var(--curveEasyEase);
-}
-.contact-row:hover { background: var(--colorNeutralBackgroundHover); }
-.contact-row[aria-current] { background: var(--colorNeutralBackgroundSelected); }
-.avatar-wrap { position: relative; display: block; flex: 0 0 40px; }
-.avatar {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  overflow: hidden;
-  border-radius: 50%;
-  background: var(--colorBrandBackground2);
-  color: var(--colorBrandForeground1);
-  font-size: var(--fontSizeBase200);
-  font-weight: var(--fontWeightSemibold);
-}
-.avatar img { width: 100%; height: 100%; object-fit: cover; }
-.contact-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fontWeightSemibold); }
-.list-message { margin: 8px; overflow-wrap: anywhere; }
-.person-workspace {
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  overflow: auto;
-  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--brandAccent) 10%, transparent), transparent 65%), var(--colorNeutralBackground2);
-}
-.contact-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: min(100%, 256px);
-  padding: 32px 24px;
-  border: 1px solid var(--colorNeutralStroke2);
-  border-radius: var(--borderRadiusLarge);
-  background: var(--colorNeutralBackground1);
-  box-shadow: var(--shadow1);
-  text-align: center;
-}
-.card-avatar-wrap { flex: none; }
-.card-avatar { width: 80px; height: 80px; font-size: var(--fontSizeBase600); line-height: var(--lineHeightBase600); }
-.contact-card h2 { max-width: 100%; margin: 16px 0 20px; overflow-wrap: anywhere; font-size: var(--fontSizeBase500); line-height: var(--lineHeightBase500); }
-.message-button { min-width: 160px; max-width: 100%; }
-.open-error { max-width: 100%; margin: 12px 0 0; overflow-wrap: anywhere; }
-.workspace-empty { margin: 0; text-align: center; }
-@media (max-width: 760px) {
-  .person { grid-template-columns: minmax(148px, 32%) minmax(0, 1fr); }
-}
-@media (max-width: 565px) {
-  .person { grid-template: minmax(150px, 32%) minmax(0, 1fr) / minmax(0, 1fr); }
-  .contacts-toolbar { gap: 6px; padding: 6px; }
-  .person-workspace { padding: 12px; }
-  .contact-card { padding: 20px 16px; }
-}
-</style>

@@ -3,7 +3,8 @@ import type { Context } from 'cordis'
 import { provide, type Ref } from 'vue'
 import { provideContext, provideElements, provideSlotContributions, type ElementContribution, type SlotContributions } from './composables/context.ts'
 import { rpcConnectionKey } from './composables/rpc.ts'
-import { brandAccents, provideTheme } from './composables/theme.ts'
+import { provideTheme } from './composables/theme.ts'
+import { Alert } from './components/ui/alert'
 import AppLayout from './AppLayout.vue'
 
 const props = defineProps<{
@@ -19,27 +20,12 @@ provideSlotContributions(props.slots)
 provideElements(props.elements)
 props.providePages()
 provide(rpcConnectionKey, props.connected)
-const { mode, brand } = provideTheme()
+provideTheme()
 </script>
 
 <template>
-  <div class="satori-shell" :data-mode="mode" :data-brand="brand" :style="{ '--brandAccent': brandAccents[brand].color }">
-    <AppLayout :show-empty="!status.pending && !status.error" />
-    <p v-if="status.error" class="host-status" role="alert">{{ status.error }}</p>
-  </div>
+  <AppLayout :empty-message="status.pending ? 'Loading pages…' : status.error ? undefined : 'No pages are active.'" />
+  <Alert v-if="status.error" variant="destructive" class="fixed inset-x-3 bottom-3 z-50 max-h-[50dvh] w-auto overflow-y-auto select-text">
+    {{ status.error }}
+  </Alert>
 </template>
-
-<style src="./styles/tokens.css"></style>
-<style scoped>
-.host-status {
-  position: fixed;
-  inset: auto 12px 12px;
-  z-index: 10;
-  margin: 0;
-  padding: 12px;
-  border: 1px solid currentColor;
-  border-radius: 6px;
-  background: Canvas;
-  color: CanvasText;
-}
-</style>

@@ -1,6 +1,6 @@
 import { Service, type Context } from 'cordis'
-import { ipcMain, MessageChannelMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebFrameMain } from 'electron'
-import type { ElectronIpcEvents, ElectronIpcRoutes } from '../index.ts'
+import { ipcMain, MessageChannelMain, type IpcMainInvokeEvent, type WebFrameMain } from 'electron'
+import type { ElectronIpcRoutes } from '../index.ts'
 
 declare module 'cordis' {
   interface Context {
@@ -40,20 +40,6 @@ export class ElectronIpc extends Service {
         return handler(event, ...args)
       })
       return () => { ipcMain.removeHandler(route) }
-    })
-  }
-
-  on<K extends string & keyof ElectronIpcEvents>(
-    channel: K,
-    listener: (event: IpcMainEvent, ...args: ElectronIpcEvents[K]) => void,
-  ): () => void {
-    return this.ctx.effect(() => {
-      const receive = (event: IpcMainEvent, ...args: ElectronIpcEvents[K]) => {
-        if (this.ctx.electron.windows.isOwnedFrame(event))
-          listener(event, ...args)
-      }
-      ipcMain.on(channel, receive)
-      return () => { ipcMain.off(channel, receive) }
     })
   }
 }

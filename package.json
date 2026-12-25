@@ -14,21 +14,18 @@
     "packages/*"
   ],
   "resolutions": {
-    "cordis@npm:4.0.0-rc.15": "patch:cordis@npm%3A4.0.0-rc.15#~/.yarn/patches/cordis-cli-dispose.patch",
-    "@cordisjs/spec": "patch:@cordisjs/spec@npm%3A1.0.0-rc.0#~/.yarn/patches/cordisjs-spec-scope.patch",
-    "@cordisjs/include": "patch:@cordisjs/include@npm%3A2.0.0-rc.2#~/.yarn/patches/cordisjs-include-draft.patch",
-    "@cordisjs/element": "patch:@cordisjs/element@npm%3A0.3.0#~/.yarn/patches/cordisjs-element-csp.patch",
-    "@cordisjs/muon": "patch:@cordisjs/muon@npm%3A0.2.2#~/.yarn/patches/cordisjs-muon-observer.patch",
-    "@satorijs/protocol@npm:^2.0.0-alpha.0": "portal:../satori/packages/protocol",
-    "@satorijs/element@npm:^4.0.0-alpha.0": "portal:../satori/packages/element",
-    "@satorijs/core@npm:^5.0.0-alpha.0": "portal:../satori/packages/core",
-    "@satorijs/adapter-satori": "portal:../satori/adapters/satori",
-    "@satorijs/plugin-server@npm:^3.0.0-alpha.0": "portal:../satori/packages/server",
-    "@cordisjs/database": "portal:../database/packages/core",
-    "@cordisjs/sql-utils": "portal:../database/packages/sql-utils",
-    "@cordisjs/database-sqlite": "portal:../database/packages/sqlite"
+    "@satorijs/protocol": "file:./.yarn/satori-packages/satorijs-protocol.tgz",
+    "@satorijs/element": "file:./.yarn/satori-packages/satorijs-element.tgz",
+    "@satorijs/core": "file:./.yarn/satori-packages/satorijs-core.tgz",
+    "@satorijs/adapter-satori": "file:./.yarn/satori-packages/satorijs-adapter-satori.tgz",
+    "@satorijs/plugin-server": "file:./.yarn/satori-packages/satorijs-plugin-server.tgz",
+    "@cordisjs/database": "file:./.yarn/satori-packages/cordisjs-database.tgz",
+    "@cordisjs/sql-utils": "npm:6.2.1",
+    "@cordisjs/database-sqlite": "file:./.yarn/satori-packages/cordisjs-database-sqlite.tgz",
+    "@cordisjs/muon": "file:./.yarn/satori-packages/cordisjs-muon.tgz"
   },
   "scripts": {
+    "pack:dependencies": "node launcher/build/dependencies.mjs",
     "dev": "yarn build:web && yarn workspace @satoriapp/launcher dev",
     "dev:server": "yarn build:web && node launcher/build/develop.mjs",
     "build:web": "node packages/ui/build/index.ts",

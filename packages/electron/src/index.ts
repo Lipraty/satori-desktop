@@ -9,7 +9,6 @@ import { ElectronWindows } from './main/windows.ts'
 export type { ElectronProtocol }
 
 export interface ElectronIpcRoutes {}
-export interface ElectronIpcEvents {}
 
 const ElectronMain = defineComponent({
   name: 'electron',

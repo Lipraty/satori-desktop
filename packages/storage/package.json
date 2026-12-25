@@ -1,0 +1,24 @@
+{
+  "name": "@satoriapp/storage",
+  "displayName": "Storage",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "cordis": {
+    "service": {
+      "implements": [
+        "storage"
+      ]
+    }
+  },
+  "dependencies": {
+    "@cordisjs/fs": "2.0.0-rc.2",
+    "@cordisjs/http": "^2.0.0-rc.1",
+    "cordis": "4.0.0-rc.15"
+  },
+  "devDependencies": {
+    "@cordisjs/fs-node": "1.0.0-rc.0",
+    "@satorijs/core": "^5.0.0-alpha.0"
+  }
+}

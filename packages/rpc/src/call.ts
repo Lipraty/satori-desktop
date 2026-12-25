@@ -1,6 +1,6 @@
 import type { Context } from 'cordis'
 import { applyDelta } from './delta.ts'
-import { isRpcFrame, type RpcFrame, type RpcTransport } from './wire.ts'
+import { copyOutput, type RpcFrame, type RpcTransport } from './wire.ts'
 
 interface Listener<T> {
   next: (value: T) => void
@@ -27,10 +27,10 @@ export class RpcCall<T, Y = T> implements Promise<T>, AsyncIterable<T | Y> {
   private stop?: () => void
   private release?: () => void
 
-  constructor(transport: Pick<RpcTransport, 'start'>, route: string, payload?: unknown, ctx?: Context) {
+  constructor(transport: Pick<RpcTransport, 'start'>, route: string, args: unknown[] = [], ctx?: Context) {
     this.release = ctx?.effect(() => () => this.cancel())
     try {
-      const stop = transport.start(route, payload, frame => this.receive(frame), error => this.finish('failed', error))
+      const stop = transport.start(route, args, frame => this.receive(frame), error => this.finish('failed', error))
       if (this.done) stop()
       else this.stop = stop
     } catch (error) {
@@ -46,18 +46,18 @@ export class RpcCall<T, Y = T> implements Promise<T>, AsyncIterable<T | Y> {
   private receive(frame: RpcFrame) {
     if (this.done) return
     try {
-      if (!isRpcFrame(frame)) throw new Error('Invalid RPC frame.')
       if (frame.seq < this.seq) return
       if (frame.seq !== this.seq) throw new Error('RPC response sequence gap.')
       if (frame.type === 'error') return this.finish('failed', new Error(frame.error))
       if (frame.type === 'return') {
+        if (!frame.empty && !this.seq) throw new Error('RPC return without a value.')
         this.empty = !!frame.empty
         return this.finish('completed')
       }
       if (frame.type === 'delta' && !this.seq) throw new Error('RPC delta without a baseline.')
       if (frame.type === 'value') {
         // A transport may deliver one frame to several calls or retain it.
-        this.current = snapshot(frame.value as T | Y)
+        this.current = copyOutput(frame.value as T | Y)
       } else {
         this.current = applyDelta(this.current, frame.delta)
       }
@@ -147,12 +147,15 @@ export class RpcCall<T, Y = T> implements Promise<T>, AsyncIterable<T | Y> {
     const queue: (T | Y)[] = []
     const reads: PromiseWithResolvers<Step>[] = []
     let closed = false
-    let failure: unknown
-    function close(error?: unknown) {
+    let failure: { error: unknown } | undefined
+    function close() {
       closed = true
-      failure = error
-      for (const read of reads) error === undefined ? read.resolve(end) : read.reject(error)
+      for (const read of reads) failure ? read.reject(failure.error) : read.resolve(end)
       reads.length = 0
+    }
+    function fail(error: unknown) {
+      failure = { error }
+      close()
     }
     const detach = this.observe(value => {
       const reader = reads.shift()
@@ -160,15 +163,15 @@ export class RpcCall<T, Y = T> implements Promise<T>, AsyncIterable<T | Y> {
       else if (queue.length < 64) queue.push(value)
       else {
         queue.length = 0
-        close(new Error('RPC observer fell behind.'))
+        fail(new Error('RPC observer fell behind.'))
         detach()
       }
-    }, close, close)
+    }, fail, close)
     return {
       [Symbol.asyncIterator]() { return this },
       async next() {
         if (queue.length) return { value: queue.shift()!, done: false }
-        if (failure !== undefined) throw failure
+        if (failure) throw failure.error
         if (closed) return end
         const read = Promise.withResolvers<Step>()
         reads.push(read)
@@ -177,6 +180,7 @@ export class RpcCall<T, Y = T> implements Promise<T>, AsyncIterable<T | Y> {
       async return() {
         detach()
         queue.length = 0
+        failure = undefined
         close()
         return end
       },
@@ -184,6 +188,6 @@ export class RpcCall<T, Y = T> implements Promise<T>, AsyncIterable<T | Y> {
   }
 }
 
-export function startCall<T = unknown>(transport: Pick<RpcTransport, 'start'>, route: string, payload?: unknown) {
-  return new RpcCall<T>(transport, route, payload)
+export function startCall<T = unknown>(transport: Pick<RpcTransport, 'start'>, route: string, ...args: unknown[]) {
+  return new RpcCall<T>(transport, route, args)
 }

@@ -3,8 +3,9 @@ import { pathToFileURL } from 'node:url'
 import type { ElectronProtocol } from '@satoriapp/electron'
 import { UI_HOST, UI_SCHEME } from './schemes.ts'
 
-export function createUiProtocolHandler(protocol: Pick<ElectronProtocol, 'fetch'>, renderer: string, asset: (pathname: string) => Promise<Response | undefined>) {
-  const root = resolve(renderer)
+type Renderer = string | ((url: URL, request: Request) => Promise<Response>)
+
+export function createUiProtocolHandler(protocol: Pick<ElectronProtocol, 'fetch'>, renderer: Renderer, asset: (pathname: string) => Promise<Response | undefined>) {
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
     if (url.protocol !== `${UI_SCHEME}:` || url.host !== UI_HOST || url.username || url.password)
@@ -18,6 +19,8 @@ export function createUiProtocolHandler(protocol: Pick<ElectronProtocol, 'fetch'
       await response.body?.cancel()
       return new Response(null, { status: response.status, headers: response.headers })
     }
+    if (typeof renderer === 'function') return renderer(url, request)
+    const root = resolve(renderer)
     const init = { method: request.method, signal: request.signal, redirect: 'error' } as const
     let pathname: string
     try {

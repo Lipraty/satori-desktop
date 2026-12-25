@@ -45,17 +45,13 @@ export function createContributionRegistry(ctx: Context, router: Router) {
           inheritAttrs: false,
           setup: (_props, { attrs, slots }) => () => h(ScopedComponent, { ctx: owner, component, bindings: attrs }, slots),
         })
-        let entries = componentEntries.get(name)
-        if (!entries) {
-          entries = shallowReactive<VueComponent[]>([])
-          componentEntries.set(name, entries)
-        }
+        const entries = componentEntries.get(name) ?? shallowReactive<VueComponent[]>([])
         entries.push(view)
-        return [name, view] as const
+        if (entries.length === 1) componentEntries.set(name, entries)
+        return [name, entries, view] as const
       })
       return () => {
-        for (const [name, view] of owned) {
-          const entries = componentEntries.get(name)!
+        for (const [name, entries, view] of owned) {
           entries.splice(entries.indexOf(view), 1)
           if (!entries.length) componentEntries.delete(name)
         }

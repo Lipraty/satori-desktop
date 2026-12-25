@@ -26,15 +26,20 @@ function sameValue(a: unknown, b: unknown): boolean {
     Object.hasOwn(b, key) && sameValue(Reflect.get(a, key), Reflect.get(b, key)))
 }
 
-// JSON omits undefined object properties and turns undefined array entries into null.
-function normalizeMutation(mutation: Mutation, parent?: PathSegment) {
+// An object key may already be absent from the JSON baseline even though it
+// exists in the observed object. Muon has no previous value in a deletion
+// mutation, so publish a snapshot rather than deleting a possibly absent key.
+function normalizeMutation(mutation: Mutation, parent?: PathSegment): boolean {
   const key = mutation.path.at(-1) ?? parent
-  if (mutation.kind.type === 'batch') {
-    for (const item of mutation.kind.items) normalizeMutation(item, key)
-  } else if (mutation.kind.type === 'replace' && mutation.kind.value === undefined) {
-    if (typeof key === 'string') mutation.kind = { type: 'delete' }
-    else if (typeof key === 'number') mutation.kind.value = null
+  const { kind } = mutation
+  if (kind.type === 'batch') return kind.items.every(item => normalizeMutation(item, key))
+  if (kind.type === 'delete') return false
+  if (kind.type === 'replace' && kind.value === undefined) {
+    // JSON array entries are null, rather than absent.
+    if (typeof key !== 'number') return false
+    kind.value = null
   }
+  return true
 }
 
 // Independent evaluations share one flush; lagging readers need a new baseline.
@@ -51,8 +56,9 @@ class Output {
       if (mutation) {
         current.version++
         current.delta = undefined
-        normalizeMutation(mutation)
-        current.delta = copyOutput(new DeltaState().dump(mutation))
+        if (normalizeMutation(mutation)) {
+          current.delta = copyOutput(new DeltaState().dump(mutation))
+        }
       }
       if (current === this.previous) {
         if (this.version === current.version) return
@@ -92,7 +98,7 @@ function interruptible<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
 }
 
 /** Drive exactly one handler. Transports only correlate, deliver and cancel frames. */
-export async function* evaluate(invoker: RpcInvoker, route: string, payload: unknown, controller: AbortController,
+export async function* evaluate(invoker: RpcInvoker, route: string, args: unknown[], controller: AbortController,
   onError?: (error: unknown) => void): AsyncGenerator<RpcFrame> {
   const { signal } = controller
   const output = new Output()
@@ -101,7 +107,7 @@ export async function* evaluate(invoker: RpcInvoker, route: string, payload: unk
   let generator = false
   try {
     signal.throwIfAborted()
-    let result = invoker.invoke(route, payload, controller)
+    let result = invoker.invoke(route, args, controller)
     if (pending(result)) result = await interruptible(Promise.resolve(result), signal)
     if (isProducer(result)) {
       generator = true
@@ -110,17 +116,17 @@ export async function* evaluate(invoker: RpcInvoker, route: string, payload: unk
         signal.throwIfAborted()
         const step = iterator.next()
         let item: IteratorResult<unknown, unknown>
-        if (step instanceof Promise) {
+        if (pending(step)) {
           waiting = true
-          item = await interruptible(step, signal)
+          item = await interruptible(Promise.resolve(step), signal)
           waiting = false
         } else {
           item = step
         }
         signal.throwIfAborted()
         if (item.done) {
-          result = item.value
           iterator = undefined
+          result = pending(item.value) ? await interruptible(Promise.resolve(item.value), signal) : item.value
           break
         }
         const value = pending(item.value) ? await interruptible(Promise.resolve(item.value), signal) : item.value
@@ -128,7 +134,6 @@ export async function* evaluate(invoker: RpcInvoker, route: string, payload: unk
         if (frame) yield frame
       }
     }
-    if (pending(result)) result = await interruptible(Promise.resolve(result), signal)
     signal.throwIfAborted()
     const empty = generator && result === undefined
     const final = empty ? undefined : output.commit(result, true)
@@ -150,10 +155,10 @@ export async function* evaluate(invoker: RpcInvoker, route: string, payload: unk
 }
 
 /** Final-only clients use the same driver and retain the host's typed failure. */
-export async function runCall(invoker: RpcInvoker, route: string, payload: unknown, controller: AbortController): Promise<unknown> {
+export async function runCall(invoker: RpcInvoker, route: string, args: unknown[], controller: AbortController): Promise<unknown> {
   let value: unknown
   let failure: unknown
-  for await (const frame of evaluate(invoker, route, payload, controller, error => { failure = error })) {
+  for await (const frame of evaluate(invoker, route, args, controller, error => { failure = error })) {
     if (frame.type === 'error') throw failure
     if (frame.type === 'return') return frame.empty ? undefined : value
     value = frame.type === 'value' ? frame.value : applyDelta(value, frame.delta)
@@ -161,9 +166,9 @@ export async function runCall(invoker: RpcInvoker, route: string, payload: unkno
 }
 
 export function localStart(invoker: RpcInvoker): RpcTransport['start'] {
-  return (route, payload, receive, fail) => {
+  return (route, args, receive, fail) => {
     const controller = new AbortController()
-    const frames = evaluate(invoker, route, copyInput(payload), controller)
+    const frames = evaluate(invoker, route, copyInput(args), controller)
     void (async () => {
       for await (const frame of frames) receive(frame)
     })().catch(fail)

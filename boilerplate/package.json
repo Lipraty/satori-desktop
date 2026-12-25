@@ -24,21 +24,23 @@
     "@cordisjs/include": "2.0.0-rc.2",
     "@cordisjs/server": "^2.0.0-rc.1",
     "@cordisjs/spec": "1.0.0-rc.0",
-    "@satoriapp/adapter-crossgram-qqnt": "0.1.0",
-    "@satoriapp/adapter-sap": "0.0.0",
     "@satoriapp/chat": "0.0.0",
+    "@satoriapp/client": "0.0.0",
     "@satoriapp/config": "0.0.0",
     "@satoriapp/electron": "0.0.0",
     "@satoriapp/im": "0.0.0",
-    "@satoriapp/im-storage": "0.0.0",
+    "@satoriapp/platform-qqnt": "0.0.0",
+    "@satoriapp/reply-suggestions": "0.0.0",
     "@satoriapp/rpc": "0.0.0",
     "@satoriapp/rpc-http": "0.0.0",
     "@satoriapp/rpc-ipc": "0.0.0",
-    "@satoriapp/sap-server": "0.0.0",
+    "@satoriapp/server": "0.0.0",
+    "@satoriapp/storage": "0.0.0",
     "@satoriapp/ui": "0.0.0",
     "@satorijs/adapter-satori": "^2.0.0-alpha.0",
     "@satorijs/core": "^5.0.0-alpha.0",
     "@satorijs/plugin-server": "^3.0.0-alpha.0",
-    "cordis": "4.0.0-rc.15"
+    "cordis": "4.0.0-rc.15",
+    "undici": "^8.12.2"
   }
 }

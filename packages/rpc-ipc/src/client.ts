@@ -1,17 +1,13 @@
-import { copyInput, isRpcFrame, type RpcFrame, type RpcTransport } from '@satoriapp/rpc'
-import { isMessage, listen, type Listener, type RpcPort } from './port.ts'
+import { copyInput, portMessage, readFrame, readPortResponse, subscriptions, type RpcFrame, type RpcTransport } from '@satoriapp/rpc'
+import { listen, type RpcPort } from './port.ts'
 
-interface Request {
-  type: 'start'
-  id: number
-  route: string
-  payload: unknown
-}
+type Request = ReturnType<typeof portMessage.start>
 
 interface PendingCall {
   receive(frame: RpcFrame): void
   fail(error: Error): void
   queued?: Request
+  nextSeq: number
 }
 
 function asError(error: unknown): Error {
@@ -23,12 +19,17 @@ export function createPortRpcClient(): RpcTransport & {
   close(error?: unknown): void
 } & Required<Pick<RpcTransport, 'onDisconnect'>> {
   const pending = new Map<number, PendingCall>()
-  const listeners = new Map<string, Set<Listener>>()
+  const listeners = subscriptions()
   const disconnectListeners = new Set<() => void>()
   let nextId = 0
   let port: RpcPort | undefined
   let disconnected: Error | undefined
   let unlisten: (() => void) | undefined
+
+  function failCall(call: PendingCall, error: Error) {
+    try { call.fail(error) }
+    catch (cause) { console.error(cause) }
+  }
 
   function disconnect(error: Error) {
     if (disconnected) return
@@ -40,10 +41,13 @@ export function createPortRpcClient(): RpcTransport & {
     const calls = [...pending.values()]
     pending.clear()
     listeners.clear()
-    const subscriptions = [...disconnectListeners]
+    const callbacks = [...disconnectListeners]
     disconnectListeners.clear()
-    for (const call of calls) call.fail(error)
-    for (const listener of subscriptions) listener()
+    for (const call of calls) failCall(call, error)
+    for (const listener of callbacks) {
+      try { listener() }
+      catch (cause) { console.error(cause) }
+    }
   }
 
   function sendControl(message: unknown) {
@@ -64,59 +68,48 @@ export function createPortRpcClient(): RpcTransport & {
         disconnect(failure)
       } else if (pending.get(request.id) === call) {
         pending.delete(request.id)
-        call.fail(failure)
+        failCall(call, failure)
       }
     }
   }
 
-  function receive(message: unknown) {
-    if (!isMessage(message)) return
-    if (message.type === 'event' && typeof message.topic === 'string') {
+  function receive(input: unknown) {
+    const message = readPortResponse(input)
+    if (!message) return disconnect(new Error('Invalid RPC port response.'))
+    if (message.type === 'event') {
       try {
-        const subscribers = listeners.get(message.topic)
-        if (subscribers) for (const listener of subscribers) {
-          try {
-            const payload = message.payload
-            listener(payload && typeof payload === 'object' ? structuredClone(payload) : payload)
-          } catch { console.error('An RPC event listener failed.') }
-        }
+        listeners.emit(message.topic, message.payload)
       } finally {
-        sendControl({ type: 'received' })
+        sendControl(portMessage.received)
       }
       return
     }
-    if ((message.type !== 'frame' && message.type !== 'failure') || !Number.isSafeInteger(message.id)) return
-    const id = message.id as number
+    const { id } = message
     const call = pending.get(id)
     if (!call) return
     if (message.type === 'failure') {
       pending.delete(id)
-      call.fail(new Error(typeof message.error === 'string' ? message.error : 'Invalid RPC transport failure.'))
+      failCall(call, new Error(message.error))
       return
     }
-    if (!isRpcFrame(message.frame)) {
-      pending.delete(id)
-      sendControl({ type: 'cancel', id })
-      call.fail(new Error('Invalid RPC frame.'))
-      return
-    }
-    const frame = message.frame
-    const terminal = frame.type === 'return' || frame.type === 'error'
-    if (terminal) pending.delete(id)
     try {
+      const frame = readFrame(message.frame)
+      if (frame.seq === call.nextSeq) {
+        if (frame.type === 'return' || frame.type === 'error') pending.delete(id)
+        else call.nextSeq++
+      }
+      // The core ignores repeats and rejects gaps. A repeated terminal frame
+      // must not remove the call while it is still waiting for the real end.
       call.receive(frame)
     } catch (error) {
-      if (!terminal) {
-        pending.delete(id)
-        sendControl({ type: 'cancel', id })
-      }
-      call.fail(asError(error))
+      if (pending.delete(id)) sendControl(portMessage.cancel(id))
+      failCall(call, asError(error))
       return
     }
     // A call can be cancelled from its receive callback. Only acknowledge a
     // frame while that particular call is still active.
-    if (!terminal && pending.get(id) === call)
-      sendControl({ type: 'pull', id })
+    if (pending.get(id) === call)
+      sendControl(portMessage.pull(id))
   }
 
   return {
@@ -154,39 +147,31 @@ export function createPortRpcClient(): RpcTransport & {
       disconnectListeners.add(subscription)
       return () => { disconnectListeners.delete(subscription) }
     },
-    start(route: string, payload: unknown, receive: (frame: RpcFrame) => void, fail: (error: Error) => void): () => void {
+    start(route, args, receive, fail) {
       if (disconnected) {
         fail(disconnected)
         return () => {}
       }
-      let input: unknown
+      let input: unknown[]
       try {
         // postMessage copies immediately; a queued request must also fix its binary input.
-        input = copyInput(payload, !port)
+        input = copyInput(args, !port)
       } catch (error) {
         fail(asError(error))
         return () => {}
       }
-      const request: Request = { type: 'start', id: nextId++, route, payload: input }
-      const call: PendingCall = { receive, fail }
+      const request = portMessage.start(nextId++, route, input)
+      const call: PendingCall = { receive, fail, nextSeq: 0 }
       pending.set(request.id, call)
       if (port) sendRequest(port, request, call)
       else call.queued = request
       return () => {
         if (!pending.delete(request.id)) return
-        if (!call.queued) sendControl({ type: 'cancel', id: request.id })
+        if (!call.queued) sendControl(portMessage.cancel(request.id))
       }
     },
-    subscribe(topic: string, listener: Listener): () => void {
-      if (disconnected) return () => {}
-      let topicListeners = listeners.get(topic)
-      if (!topicListeners) listeners.set(topic, topicListeners = new Set())
-      const subscription = (payload: unknown) => listener(payload)
-      topicListeners.add(subscription)
-      return () => {
-        const subscribers = listeners.get(topic)
-        if (subscribers?.delete(subscription) && !subscribers.size) listeners.delete(topic)
-      }
+    subscribe(topic, listener) {
+      return disconnected ? () => {} : listeners.subscribe(topic, listener)
     },
   }
 }

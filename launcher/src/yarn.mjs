@@ -26,8 +26,7 @@ export function releasePath(manager) {
   return join('.yarn', 'releases', `yarn-${version}.cjs`)
 }
 
-export async function yarn(project, args, { release, offline = false, build = false, arch, platform } = {}) {
-  release ??= join(project, releasePath((await readJson(join(project, manifestName))).packageManager))
+export async function yarn(project, args, { release, offline = false, build = false, arch, platform }) {
   await access(release).catch((error) => {
     throw new Error(`Cannot read bundled Yarn at ${release}`, { cause: error })
   })

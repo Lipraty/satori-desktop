@@ -1,104 +1,77 @@
+import type { IM, LoginMethods } from '@satoriapp/im'
 import type {} from '@satoriapp/rpc'
-import type { Channel, Direction, Friend, ImMessage, List, Login, Order, User, Wire } from '@satoriapp/protocol'
+import type { Universal } from '@satoriapp/protocol'
+import type { Universal as SP } from '@satorijs/core'
 
 export type ConnectionStatus = 'unconfigured' | 'connecting' | 'ready' | 'offline'
 
-export interface ChannelSummary {
-  readonly conversation_id: string
-  readonly channel_id: string
-  readonly platform: string
-  readonly name: string
-  readonly self_id: string
-  readonly self_name: string
-  readonly status: ConnectionStatus
-  readonly kind?: 'guild' | 'direct'
-  readonly unread_count: number
-  readonly pinned: boolean
-  readonly can_delete: boolean
-  readonly last_message?: { readonly id: string, readonly seq: string, readonly content: string, readonly created_at: number }
-}
+// Opening a channel is not establishing Conversation membership.
+export type ConversationTarget = Pick<Universal.Conversation, 'login' | 'channel' | 'user'> & { guild?: SP.Guild }
 
-export type ChatUser = Wire<User>
-export interface ChatMessage {
-  readonly id: string
-  readonly uid: string
-  readonly seq: string
-  readonly channel_id: string
-  readonly created_at: number
-  readonly updated_at?: number
-  readonly user: ChatUser
-  readonly content: string
-  readonly dead: boolean
-  readonly sync_flag: ImMessage['syncFlag']
-}
-export interface PendingChatMessage {
-  readonly pending_id: string
-  readonly channel_id: string
-  readonly created_at: number
-  readonly user: ChatUser
-  readonly content: string
-  readonly attachments?: readonly string[]
-}
-
-export interface MessageCreateParams {
+// The slot's UI key is distinct from the platform address used by its consumers.
+export interface ChannelTarget {
   conversation_id: string
-  content: string
-  reply_to?: string
-  attachments?: Array<{ name: string, mime_type: string, data: ArrayBuffer }>
+  platform: string
+  self_id: string
+  channel_id: string
 }
 
-interface WatchParams { watch?: boolean }
+export type Methods = Pick<LoginMethods, 'getMessageList' | 'getFriendList' | 'getGuildList' | 'getChannelList'
+  | 'getGuildMemberList' | 'updateConversation' | 'readMessage' | 'deleteMessage' | 'createDirectChannel'>
 
-export type PersonLogin = Wire<Login>
-export type PersonFriend = Wire<Friend>
+export type MessageEvent =
+  | { type: 'message-created', message: Universal.Message }
+  | { type: 'message-updated' | 'message-deleted', message: NonNullable<Universal.Event['message']> }
 
-export interface MessageListParams {
-  conversation_id: string
-  before?: string
-  after?: string
-  around?: string
-  direction?: Direction
-  order?: Order
-  limit?: number
-  next?: string
+export interface Attachment {
+  name: string
+  type: string
+  data: ArrayBuffer
 }
 
-export interface MessagePage {
-  data: ChatMessage[]
-  has_more: boolean
-  next: string | null
-  prev: string | null
-  error?: string
+type LoginRoutes = {
+  [K in keyof Methods as `im.${K}`]: (platform: string, selfId: string, ...args: Parameters<Methods[K]>) => ReturnType<Methods[K]>
 }
 
-interface OpenDirectParams {
-  login: { sn: number }
-  body: { user_id: string, guild_id?: string }
+type Observe<K extends 'getLoginList' | 'getConversationList'> = () => AsyncGenerator<Awaited<ReturnType<IM[K]>>, undefined>
+
+export function displayName(user: SP.User, member?: SP.GuildMember) {
+  return member?.nick || member?.name || user.nick || user.name || user.id
 }
 
-interface OpenDirectResult {
-  body: Wire<Channel>
-  conversation_id: string
+export function accountLabel({ user, platform }: SP.Login) {
+  const name = displayName(user!)
+  return `${name === user!.id ? name : `${name} (${user!.id})`} · ${platform}`
+}
+
+export function author(message: SP.Message) {
+  const user = message.user ?? message.member?.user
+  return user ? displayName(user, message.member) : 'Unknown sender'
+}
+
+export function loginKey(login: SP.Login) {
+  return JSON.stringify([login.platform, login.user!.id])
+}
+
+export function conversationKey(login: SP.Login, channel: SP.Channel) {
+  return JSON.stringify([login.platform, login.user!.id, channel.id])
+}
+
+export function messageKey(message: Universal.Message) {
+  return message.id === undefined ? `seq:${message.seq}` : `id:${message.id}`
+}
+
+export function sameMessage(a: Partial<Universal.Message>, b: Partial<Universal.Message>) {
+  if (a.uid !== undefined && b.uid !== undefined) return a.uid === b.uid
+  if (a.id !== undefined && b.id !== undefined) return a.id === b.id
+  return a.seq !== undefined && a.seq === b.seq
 }
 
 declare module '@satoriapp/rpc' {
-  interface RpcRoutes {
-    'conversation.list': (params?: WatchParams) => Promise<ChannelSummary[]>
-    'conversation.pin': (params: { conversation_id: string, pinned: boolean }) => Promise<void>
-    'message.list': (params: MessageListParams) => Promise<MessagePage>
-    'message.create': (params: MessageCreateParams) => AsyncGenerator<PendingChatMessage | ChatMessage, ChatMessage>
-    'message.delete': (params: { conversation_id: string, message_id: string }) => Promise<void>
-    'message.hide': (params: { conversation_id: string, message_id: string }) => Promise<void>
-    'message.read': (params: { conversation_id: string, seq: string }) => Promise<{ unread_count: number }>
-    'login.list': (params?: WatchParams) => Promise<PersonLogin[]>
-    'friend.list': (params: { login: { sn: number }, body: { next?: string } }) => Promise<Wire<List<Friend>>>
-    'user.channel.create': (params: OpenDirectParams) => Promise<OpenDirectResult>
-  }
-  interface RpcEvents {
-    'message-preview': { conversation_id: string, message?: PendingChatMessage }
-    'message-created': { conversation_id: string, message: ChatMessage, unread_count?: number }
-    'message-updated': { conversation_id: string, message: ChatMessage }
-    'message-deleted': { conversation_id: string, message_id: string, uid: string, unread_count?: number }
-    'message-read': { conversation_id: string, seq: string, unread_count: number, message: ChatMessage, user: ChatUser }
+  interface RpcRoutes extends LoginRoutes {
+    'im.getLoginList': Observe<'getLoginList'>
+    'im.getConversationList': Observe<'getConversationList'>
+    'im.watchMessages'(platform: string, selfId: string, channelId: string): AsyncGenerator<MessageEvent[], undefined>
+    'im.createMessage'(platform: string, selfId: string, channelId: string, text: string, reply?: string, files?: Attachment[]): Promise<void>
   }
 }

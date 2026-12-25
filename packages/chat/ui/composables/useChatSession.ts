@@ -1,35 +1,25 @@
-import type { Rpc } from '@satoriapp/rpc'
-import { computed, getCurrentScope, onScopeDispose, ref, type Ref } from 'vue'
+import { computed, getCurrentScope, ref, type Ref } from 'vue'
+import { useIM, type IM } from './useIM.ts'
 import { useChatChannels } from './useChatChannels.ts'
 import { useChatDrafts } from './useChatDrafts.ts'
 import { useChatTimeline } from './useChatTimeline.ts'
 
 export interface ChatSessionContext {
-  rpc: Rpc
+  im: IM
   actionError: Ref<string>
   isDisposed(): boolean
 }
 
-export function useChatSession(rpc: Rpc) {
+export function useChatSession() {
   const scope = getCurrentScope()
   const actionError = ref('')
-  const context: ChatSessionContext = { rpc, actionError, isDisposed: () => scope?.active === false }
+  const context: ChatSessionContext = { im: useIM(), actionError, isDisposed: () => scope?.active === false }
   const { channelError, ...channels } = useChatChannels(context)
   const { selectedId, selected, currentStatus } = channels
   const ready = () => !!selected.value && currentStatus.value === 'ready'
-  const { receivePreview, receiveCreated, receiveUpdated, receiveDeleted, sendOutgoing, ...timeline } =
-    useChatTimeline(context, selectedId, ready)
-  const drafts = useChatDrafts(context, selectedId, selected, ready, sendOutgoing)
-
-  const subscriptions = [
-    rpc.on('message-preview', ({ conversation_id, message }) => receivePreview(conversation_id, message)),
-    rpc.on('message-created', ({ conversation_id, message }) => receiveCreated(conversation_id, message)),
-    rpc.on('message-updated', ({ conversation_id, message }) => receiveUpdated(conversation_id, message)),
-    rpc.on('message-deleted', ({ conversation_id, uid }) => receiveDeleted(conversation_id, uid)),
-  ]
-  onScopeDispose(() => {
-    for (const unsubscribe of subscriptions) unsubscribe()
-  })
+  const target = () => selected.value?.resource
+  const { revealLatest, ...timeline } = useChatTimeline(context, selectedId, target, ready, channels.observing)
+  const drafts = useChatDrafts(context, selectedId, target, ready, revealLatest)
 
   async function copyMessage(content: string) {
     actionError.value = ''
@@ -55,5 +45,6 @@ export function useChatSession(rpc: Rpc) {
     }
   }
 
-  return { ...channels, ...timeline, ...drafts, error: computed(() => channelError.value || actionError.value), copyMessage }
+  return { ...channels, ...timeline, ...drafts, copyMessage,
+    error: computed(() => channelError.value || actionError.value) }
 }

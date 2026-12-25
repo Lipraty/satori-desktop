@@ -58,9 +58,11 @@ export class UI extends Service {
 
   constructor(ctx: Context, config: UiConfig = {}) {
     super(ctx, 'ui')
-    this.config = config
-    ctx.rpc.handle('ui.entry.list', (params, signal, peer) =>
-      params?.watch ? this.watch(signal, peer.crossOrigin) : this.snapshot(peer.crossOrigin))
+    this.config = { dev: process.defaultApp, ...config }
+    const ui = this
+    ctx.rpc.handle('ui.entry.list', function (params) {
+      return params?.watch ? ui.watch(this.signal, this.peer.crossOrigin) : ui.snapshot(this.peer.crossOrigin)
+    })
   }
 
   async [Service.init]() {
@@ -68,7 +70,7 @@ export class UI extends Service {
       await this.ctx.inject([
         'rpc', 'rpcIpc', 'electron:app', 'electron:windows', 'electron:ipc',
         'electron:dialog', 'electron:protocol', 'electron:shell',
-      ], scope => mountElectron(scope, this))
+      ], scope => mountElectron(scope, this, this.config.dev))
     } else if (this.config.http !== false) {
       await this.ctx.inject(['std:server', 'rpc'], scope => mountHttp(scope, this, this.config))
     }

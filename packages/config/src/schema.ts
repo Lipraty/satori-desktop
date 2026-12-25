@@ -42,23 +42,25 @@ type SecretMapper = (value: unknown, previous: unknown, schema: Schema, index?: 
 // values of another type and may even derive values from a secret.
 function mapSecrets(
   schema: Schema, value: unknown, previous: unknown, map: SecretMapper,
-  index?: number, defaultsInUse?: Set<Schema>,
+  index?: number, defaults?: { previous: boolean, active: Set<Schema> },
 ): unknown {
-  if (defaultsInUse && value === undefined && schema.meta.default !== undefined) {
-    if (defaultsInUse.has(schema)) return value
-    defaultsInUse.add(schema)
+  if (defaults && (defaults.previous ? previous : value) === undefined && schema.meta.default !== undefined) {
+    if (defaults.active.has(schema)) return value
+    defaults.active.add(schema)
     try {
-      return mapSecrets(schema, schema.meta.default, previous, map, index, defaultsInUse)
+      if (defaults.previous) previous = schema.meta.default
+      else value = schema.meta.default
+      return mapSecrets(schema, value, previous, map, index, defaults)
     } finally {
-      defaultsInUse.delete(schema)
+      defaults.active.delete(schema)
     }
   }
   if (schema.meta.role === 'secret') return map(value, previous, schema, index)
   switch (schema.type) {
     case 'lazy':
-    case 'transform': return mapSecrets(schema.inner!, value, previous, map, index, defaultsInUse)
+    case 'transform': return mapSecrets(schema.inner!, value, previous, map, index, defaults)
     case 'union':
-    case 'intersect': return schema.list!.reduce((result, child) => mapSecrets(child, result, previous, map, index, defaultsInUse), value)
+    case 'intersect': return schema.list!.reduce((result, child) => mapSecrets(child, result, previous, map, index, defaults), value)
     case 'object':
     case 'dict': {
       if (schema.sKey && hasSecret(schema.sKey)) return map(value, previous, schema, index)
@@ -70,8 +72,10 @@ function mapSecrets(
       for (const key of keys) {
         const child = schema.inner ?? schema.dict![key]
         const current = own(data, key)
-        const next = mapSecrets(child, current, own(old, key), map, undefined, defaultsInUse)
-        if (next !== current) result = { ...result, [key]: next }
+        const next = mapSecrets(child, current, own(old, key), map, undefined, defaults)
+        if (next === current) continue
+        if (result === data) result = { ...data }
+        Object.defineProperty(result!, key, { value: next, enumerable: true, writable: true, configurable: true })
       }
       return result
     }
@@ -85,7 +89,7 @@ function mapSecrets(
         if (!child) continue
         const current = value[i]
         const index = isMaskedSecret(current) && Number.isSafeInteger(current.index) ? current.index! : i
-        const next = mapSecrets(child, current, own(old, index), map, i, defaultsInUse)
+        const next = mapSecrets(child, current, own(old, index), map, i, defaults)
         if (next === current) continue
         if (result === value) result = value.slice()
         result[i] = next
@@ -101,15 +105,14 @@ export function redactConfig(schema: Schema, config: Record<string, unknown>): R
     const secret = value ?? meta.default
     if (secret === undefined || secret === null || secret === '') return undefined
     return index === undefined ? maskedSecret : { ...maskedSecret, index }
-  }, undefined, new Set()) as Record<string, unknown> ?? {}
+  }, undefined, { previous: false, active: new Set() }) as Record<string, unknown> ?? {}
 }
 
 export function restoreConfig(schema: Schema, config: Record<string, unknown>, previous: Record<string, unknown>) {
-  const effective = mapSecrets(schema, previous, undefined, value => value, undefined, new Set())
-  return mapSecrets(schema, config, effective, (value, old, field) => {
+  return mapSecrets(schema, config, previous, (value, old, field) => {
     if (value === null) return field.type === 'string' ? '' : null
     return value === undefined || value === '' || isMaskedSecret(value) ? old : value
-  }) as Record<string, unknown>
+  }, undefined, { previous: true, active: new Set() }) as Record<string, unknown>
 }
 
 type SchemaNode = ConfigSchemaNode & { callback?: unknown, builder?: unknown }
@@ -118,22 +121,14 @@ type SchemaJson = { uid: number, refs: Record<number, SchemaNode> }
 
 export function schemaForSettings(schema: Schema): ConfigSchema {
   const { uid, refs } = schema.toJSON() as unknown as SchemaJson
-  const nodes = new Map<number, Schema>()
-  function index(node: Schema) {
-    if (nodes.has(node.uid)) return
-    nodes.set(node.uid, node)
-    children(node).forEach(index)
-  }
-  index(schema)
-
   const publicRefs: Record<number, ConfigSchemaNode> = {}
-  function expose(id: number) {
+  function expose(field: Schema) {
+    const id = field.uid
     if (id in publicRefs) return
-    const node = refs[id]
-    const { callback, builder, ...shape } = node
+    const { callback, builder, meta: metadata, ...shape } = refs[id]
     // Schemastery reconstructs serialized callbacks with new Function. Settings
     // only needs the shape; validation still uses the original server schema.
-    const { default: fallback, ...meta } = node.meta
+    const { default: fallback, ...meta } = metadata
     if (meta.role === 'secret') {
       const { pattern, extra, ...publicMeta } = meta
       publicRefs[id] = { type: 'string', meta: publicMeta }
@@ -141,12 +136,10 @@ export function schemaForSettings(schema: Schema): ConfigSchema {
     }
     publicRefs[id] = {
       ...shape,
-      meta: fallback === undefined ? meta : { ...meta, default: mapSecrets(nodes.get(id)!, fallback, undefined, () => undefined) },
+      meta: fallback === undefined ? meta : { ...meta, default: mapSecrets(field, fallback, undefined, () => undefined) },
     }
-    for (const child of [node.inner, node.sKey, ...node.list ?? [], ...Object.values(node.dict ?? {})]) {
-      if (child !== undefined) expose(child)
-    }
+    children(field).forEach(expose)
   }
-  expose(uid)
+  expose(schema)
   return { uid, refs: publicRefs }
 }

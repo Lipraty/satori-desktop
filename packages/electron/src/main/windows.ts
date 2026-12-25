@@ -22,13 +22,13 @@ interface OwnedWindow {
 
 export class ElectronWindows extends Service {
   static inject = ['electron:app', 'electron:protocol']
-  private readonly owned = new Map<number, OwnedWindow>()
+  private readonly owned = new Map<WebContents, OwnedWindow>()
 
   constructor(ctx: Context) {
     super(ctx, 'electron:windows')
   }
 
-  open({ url, preload, width, height, minWidth, minHeight, show, title, backgroundColor,
+  open({ url, preload, width, height, minWidth, minHeight, show = true, title, backgroundColor,
     titleBarStyle, trafficLightPosition, titleBarOverlay }: ElectronWindowOptions): BrowserWindow {
     const target = new URL(url)
     if (!['file:', 'http:', 'https:'].includes(target.protocol)
@@ -45,7 +45,7 @@ export class ElectronWindows extends Service {
       const id = window.id
       const contents = window.webContents
       const onClosed = () => { void dispose() }
-      this.owned.set(id, { window, target })
+      this.owned.set(contents, { window, target })
       window.once('closed', onClosed)
       contents.on('will-navigate', (event) => {
         if (!matchesTargetDocument(target, event.url))
@@ -61,7 +61,7 @@ export class ElectronWindows extends Service {
           this.ctx.logger.error('Failed to load Electron window %d: %o', id, error)
       })
       return () => {
-        this.owned.delete(id)
+        this.owned.delete(contents)
         window.off('closed', onClosed)
         if (!window.isDestroyed())
           window.destroy()
@@ -70,15 +70,8 @@ export class ElectronWindows extends Service {
     return window
   }
 
-  list(): BrowserWindow[] {
-    return Array.from(this.owned.values(), ({ window }) => window)
-  }
-
   private findOwner(contents: WebContents): OwnedWindow | undefined {
-    if (contents.isDestroyed())
-      return
-    const window = BrowserWindow.fromWebContents(contents)
-    return window ? this.owned.get(window.id) : undefined
+    return contents.isDestroyed() ? undefined : this.owned.get(contents)
   }
 
   ownerOf(contents: WebContents) {

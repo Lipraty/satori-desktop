@@ -1,13 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { MediaResolver } from '@satoriapp/protocol'
-import { sendJson as json } from '@satoriapp/rpc-http'
+import { isLocalAdmin, requestOrigin, sendJson as json } from '@satoriapp/rpc-http'
+import type { Context } from 'cordis'
+import { readMedia } from '../media.ts'
 import { createStaticHandler, sendEntry } from './assets.ts'
-import { serveMedia } from '@satoriapp/protocol/media-node'
 
 interface HttpOptions {
+  ctx: Context
   staticDir: string
-  signal?: AbortSignal
-  mediaResolver?: MediaResolver
   asset?: (pathname: string) => Promise<Response | undefined>
 }
 
@@ -18,14 +17,6 @@ export async function createHttpHandler(options: HttpOptions) {
   async function routeRequest(request: IncomingMessage, response: ServerResponse) {
     const url = request.url ?? '/'
     const isRead = request.method === 'GET' || request.method === 'HEAD'
-    if (isRead && url.startsWith('/media/internal/')) {
-      const query = url.indexOf('?')
-      const pathname = query === -1 ? url : url.slice(0, query)
-      const search = query === -1 ? '' : url.slice(query)
-      if (!await serveMedia(options.mediaResolver, pathname, search, request, response, options.signal))
-        json(response, 404, { ok: false, error: 'Not found.' })
-      return
-    }
     const pathname = new URL(url, 'http://localhost').pathname
     if (isRead && (url.startsWith('/entries/') || pathname === '/entries' || pathname.startsWith('/entries/'))) {
       const name = url.split('?', 1)[0]
@@ -37,8 +28,16 @@ export async function createHttpHandler(options: HttpOptions) {
       await sendEntry(file, request, response)
       return
     }
-    if (isRead && pathname.startsWith('/media/internal/')) {
-      json(response, 404, { ok: false, error: 'Not found.' })
+    const prefix = '/media/internal/'
+    if (isRead && url.startsWith(prefix)) {
+      if (!isLocalAdmin(request, requestOrigin(request))) {
+        json(response, 403, { ok: false, error: 'Forbidden.' })
+        return
+      }
+      const controller = new AbortController()
+      response.once('close', () => controller.abort())
+      const media = await readMedia(options.ctx, url.slice(prefix.length), request.headers.range, controller.signal)
+      await sendEntry(media, request, response)
       return
     }
     if (isRead && await staticAssets?.(pathname, request, response)) return

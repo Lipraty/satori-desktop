@@ -1,161 +1,100 @@
-import { observable } from '@satoriapp/rpc'
+import type {} from '@satoriapp/im'
+import { stream } from '@satoriapp/rpc'
 import type {} from '@satoriapp/ui/server'
-import type { ConversationEntry, IdentifiedLogin } from '@satoriapp/protocol'
-import { isDeepStrictEqual } from 'node:util'
+import { audio, file, image, quote, text, video, type Element } from '@satorijs/element'
 import { defineComponent } from 'cordis'
-import Schema from 'schemastery'
-import type { ChannelSummary, ConnectionStatus, MessageListParams, PersonLogin } from '../shared/protocol.ts'
-import { conversationId, initialSnapshot, observeLogins, openDirect, projection, projectFriend, projectMessage, projectUser, selectLogin } from './common.ts'
-import { registerComposer } from './composer.ts'
+import type { MessageEvent } from '../shared/protocol.ts'
 
-function statusOf(status: number): ConnectionStatus {
-  return status === 1 ? 'ready' : status === 2 || status === 4 ? 'connecting' : 'offline'
-}
-
-function keyOf(login: IdentifiedLogin, channelId: string) {
-  return conversationId(login.platform, login.user.id, channelId)
-}
-
-function summarize({ login, channel, conversation, unreadCount, message, user }: ConversationEntry): ChannelSummary {
-  return {
-    conversation_id: keyOf(login, channel.id), channel_id: channel.id,
-    platform: login.platform, self_id: login.user.id, self_name: login.user.name || login.user.id,
-    name: channel.name || user?.name || channel.id, status: statusOf(login.status),
-    ...(channel.type === 1 ? { kind: 'direct' as const } : channel.type === 0 ? { kind: 'guild' as const } : {}),
-    pinned: conversation.pinned, unread_count: unreadCount,
-    can_delete: login.status === 1 && !!login.features?.includes('message.delete'),
-    ...(message && { last_message: { id: message.id, seq: message.seq, content: message.content, created_at: message.createdAt } }),
-  }
-}
-
-function historyOptions({ before, after, around, next, direction }: MessageListParams) {
-  let cursor = next
-  for (const [side, anchor] of [['before', before], ['after', after], ['around', around]] as const) {
-    if (anchor === undefined) continue
-    if (cursor !== undefined || (direction && direction !== side)) throw new TypeError('Expected a single message anchor and matching direction.')
-    cursor = anchor
-    direction = side
-  }
-  return { cursor, direction }
-}
-
-export const Config = Schema.object({
-  chat: Schema.boolean().default(true).description('Enable the chat page.'),
-  person: Schema.boolean().default(true).description('Enable the contacts page.'),
-})
+const loginEvents = ['login-added', 'login-updated', 'login-removed']
+const conversationEvents = [...loginEvents, 'message-created', 'message-updated', 'message-deleted', 'message-read',
+  'conversation-updated', 'channel-updated', 'channel-deleted', 'guild-updated', 'guild-removed', 'guild-member-updated']
 
 export default defineComponent({
-  name: 'sad:chat',
+  name: 'chat',
   inject: ['im', 'rpc'],
-  Config,
-  apply(ctx, config) {
-    ctx.inject(['ui'], ({ ui }) => {
-      if (config.chat !== false) ui.entry({ name: 'chat', dev: new URL('../ui/index.ts', import.meta.url), prod: new URL('../dist/index.js', import.meta.url) })
-      if (config.person !== false) ui.entry({ name: 'person', dev: new URL('../ui/person.ts', import.meta.url), prod: new URL('../dist/person.js', import.meta.url) })
+  apply(ctx) {
+    const { im, rpc } = ctx
+    const conversationChanged = Symbol('chat/conversations')
+    ctx.on('im/event', ({ type }) => {
+      if (conversationEvents.includes(type)) ctx.emit(conversationChanged)
     })
-    const rpc = ctx.rpc
-    const current = observable<ChannelSummary[]>([])
-    const channels = new Map<string, Pick<ConversationEntry, 'login' | 'channel'> & { index: number }>()
-    const touched = new Set<string>()
-    let loading = true
-    let stopped = false
-    let accounts: PersonLogin[] = []
-    const conversations = projection(() => current)
-    const loginProjection = projection(() => accounts)
 
-    function update(entry: ConversationEntry) {
-      if (stopped) return
-      const summary = summarize(entry)
-      const id = summary.conversation_id
-      if (loading) touched.add(id)
-      const index = channels.get(id)?.index ?? current.length
-      channels.set(id, { index, login: entry.login, channel: entry.channel })
-      if (!isDeepStrictEqual(current[index], summary)) {
-        current[index] = summary
-        conversations.publish()
+    rpc.handle('im.getLoginList', async function* () {
+      for await (const _ of stream<void>(this.signal, publish => {
+        publish()
+        return ctx.on('im/event', ({ type }) => {
+          if (loginEvents.includes(type)) publish()
+        })
+      })) yield await im.getLoginList()
+      return undefined
+    }, 'local')
+    rpc.handle('im.getConversationList', async function* () {
+      for await (const _ of stream<void>(this.signal, publish => {
+        publish()
+        return ctx.on(conversationChanged, publish)
+      })) yield await im.getConversationList()
+      return undefined
+    }, 'local')
+
+    // Events belong to the authorized channel, not the host-wide SSE broadcast.
+    rpc.handle('im.watchMessages', async function* (platform, selfId, channelId) {
+      const pending: MessageEvent[] = []
+      for await (const _ of stream<void>(this.signal, publish => {
+        // The first batch acknowledges subscription before the window is read.
+        publish()
+        return ctx.on('im/event', event => {
+          const { type, message, channel } = event
+          if (event.platform !== platform || event.selfId !== selfId || !message || (channel ?? message.channel)?.id !== channelId) return
+          if (type === 'message-created') {
+            if (message.seq === undefined || message.syncFlag === undefined) return
+            pending.push({ type, message: { ...message, seq: message.seq, syncFlag: message.syncFlag } })
+          } else if (type === 'message-updated' || type === 'message-deleted') {
+            pending.push({ type, message })
+          } else return
+          publish()
+        })
+      })) yield pending.splice(0)
+      return undefined
+    }, 'local')
+
+    rpc.handle('im.getFriendList', (platform, selfId, ...args) => im.login(platform, selfId).getFriendList(...args), 'local')
+    rpc.handle('im.getGuildList', (platform, selfId, ...args) => im.login(platform, selfId).getGuildList(...args), 'local')
+    rpc.handle('im.getChannelList', (platform, selfId, ...args) => im.login(platform, selfId).getChannelList(...args), 'local')
+    rpc.handle('im.getGuildMemberList', (platform, selfId, ...args) => im.login(platform, selfId).getGuildMemberList(...args), 'local')
+    rpc.handle('im.readMessage', (platform, selfId, ...args) => im.login(platform, selfId).readMessage(...args), 'local')
+    rpc.handle('im.updateConversation', (platform, selfId, ...args) => im.login(platform, selfId).updateConversation(...args), 'local')
+    // Opening history and deleting without a platform echo can change the list silently.
+    rpc.handle('im.getMessageList', async (platform, selfId, ...args) => {
+      const page = await im.login(platform, selfId).getMessageList(...args)
+      ctx.emit(conversationChanged)
+      return page
+    }, 'local')
+    rpc.handle('im.deleteMessage', async (platform, selfId, ...args) => {
+      await im.login(platform, selfId).deleteMessage(...args)
+      ctx.emit(conversationChanged)
+    }, 'local')
+    rpc.handle('im.createDirectChannel', (platform, selfId, ...args) => im.login(platform, selfId).createDirectChannel(...args), 'local')
+    rpc.handle('im.createMessage', async (platform, selfId, channelId, content, reply, files) => {
+      const login = im.login(platform, selfId)
+      const elements: Element[] = []
+      if (reply !== undefined) elements.push(quote(reply))
+      if (content) elements.push(text(content))
+      if (files?.length) {
+        const urls = await login.createUpload(...files.map(({ name, data, type }) => new File([data], name, { type })))
+        for (const [i, { name, type }] of files.entries()) {
+          const media = type.startsWith('image/') ? image : type.startsWith('audio/') ? audio : type.startsWith('video/') ? video : file
+          elements.push(media(urls[i], { title: name }))
+        }
       }
-    }
+      await login.createMessage(channelId, elements)
+    }, 'local')
 
-    ctx.on('im/conversation-updated', update)
-    ctx.on('im/message-preview', (login, channelId, message) => {
-      rpc.emit('message-preview', {
-        conversation_id: conversationId(login.platform, login.user.id, channelId),
-        message: message && {
-          pending_id: message.id, channel_id: channelId, created_at: message.createdAt,
-          user: projectUser(message.user), content: message.content,
-        },
+    ctx.inject(['ui'], ({ ui }) => {
+      for (const entry of ['index', 'person']) ui.entry({
+        name: entry === 'index' ? 'chat' : entry,
+        dev: new URL(`../ui/${entry}.ts`, import.meta.url),
+        prod: new URL(`../dist/${entry}.js`, import.meta.url),
       })
     })
-    ctx.on('im/message-created', ({ login, channel, message, unreadCount }) => {
-      rpc.emit('message-created', { conversation_id: keyOf(login, channel.id), message: projectMessage(message),
-        ...(unreadCount !== undefined && { unread_count: unreadCount }) })
-    })
-    ctx.on('im/message-updated', ({ login, channel, message }) => {
-      rpc.emit('message-updated', { conversation_id: keyOf(login, channel.id), message: projectMessage(message) })
-    })
-    ctx.on('im/message-deleted', ({ login, channel, message, unreadCount }) => {
-      rpc.emit('message-deleted', { conversation_id: keyOf(login, channel.id), message_id: message.id,
-        uid: message.uid, unread_count: unreadCount })
-    })
-    ctx.on('im/message-read', ({ login, channel, message, user, unreadCount }) => {
-      rpc.emit('message-read', { conversation_id: keyOf(login, channel.id), seq: message.seq,
-        message: projectMessage(message), user: projectUser(user), unread_count: unreadCount })
-    })
-    ctx.effect(() => () => { stopped = true })
-    const loginsReady = observeLogins(ctx, next => {
-      if (!isDeepStrictEqual(accounts, next)) {
-        accounts = next
-        loginProjection.publish()
-      }
-    })
-    const conversationsReady = initialSnapshot(ctx, async () => {
-      const { data } = await ctx.im.getConversationList()
-      if (stopped) return
-      for (const entry of data) if (!touched.has(keyOf(entry.login, entry.channel.id))) update(entry)
-      loading = false
-      touched.clear()
-    })
-
-    async function known(id: string) {
-      await conversationsReady()
-      const entry = channels.get(id)
-      if (!entry) throw new Error('Unknown channel.')
-      return entry
-    }
-    rpc.handle('conversation.list', conversations.read(conversationsReady))
-    rpc.handle('login.list', loginProjection.read(loginsReady))
-    rpc.handle('friend.list', async ({ login, body }) => {
-      const page = await selectLogin(ctx, login.sn).getFriendList(body.next)
-      return { data: page.data.map(projectFriend), ...(page.next !== undefined && { next: page.next }) }
-    })
-    rpc.handle('user.channel.create', async params => {
-      await loginsReady()
-      return openDirect(ctx, params)
-    })
-    rpc.handle('conversation.pin', async ({ conversation_id, pinned }) => {
-      const { login, channel } = await known(conversation_id)
-      await login.pinConversation(channel.id, pinned)
-    })
-    rpc.handle('message.list', async params => {
-      const { login, channel } = await known(params.conversation_id)
-      const { cursor, direction } = historyOptions(params)
-      const page = await login.getMessageList(channel.id, cursor, direction, params.limit, params.order)
-      return { data: page.data.map(projectMessage), has_more: page.next != null || page.prev != null,
-        next: page.next ?? null, prev: page.prev ?? null, ...(page.error && { error: page.error }) }
-    })
-    rpc.handle('message.read', async ({ conversation_id, seq }) => {
-      const { login, channel } = await known(conversation_id)
-      const { unreadCount } = await login.readMessage(channel.id, seq)
-      return { unread_count: unreadCount }
-    })
-    rpc.handle('message.delete', async ({ conversation_id, message_id }) => {
-      const { login, channel } = await known(conversation_id)
-      await login.deleteMessage(channel.id, message_id)
-    })
-    rpc.handle('message.hide', async ({ conversation_id, message_id }) => {
-      const { login, channel } = await known(conversation_id)
-      await login.hideMessage(channel.id, message_id)
-    })
-    registerComposer(ctx, known)
   },
 })

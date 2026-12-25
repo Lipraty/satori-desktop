@@ -1,16 +1,32 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
 import { build, normalizePath } from 'vite'
 import { bundleOptions, entryBuildOptions, shared } from './options.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const runtimeDirectory = '_sad-runtime'
-const imports = Object.fromEntries(Object.entries(shared).map(([name, file]) => [name, `/${runtimeDirectory}/${file}.js`]))
-const importMap = JSON.stringify({ imports })
-export const uiImportMapCspHash = `'sha256-${createHash('sha256').update(importMap).digest('base64')}'`
+
+export function sharedModule(specifier: string) {
+  const exports = `export * from ${JSON.stringify(specifier)};`
+  return specifier === '@satoriapp/rpc' ? `${exports} export { default } from ${JSON.stringify(specifier)};` : exports
+}
+
+export async function renderDocument(entries: Map<string, string>, styles: string[], hmr?: string) {
+  const imports = Object.fromEntries(Object.entries(shared).map(([name, file]) => [name, entries.get(file)]))
+  const importMap = JSON.stringify({ imports })
+  const hash = createHash('sha256').update(importMap).digest('base64')
+  const scripts = hmr ? ['/@vite/client', entries.get('browser')] : [entries.get('browser')]
+  const template = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  return template.replace('%SCRIPT_HASH%', `'sha256-${hash}'`)
+    .replace('%IMPORT_MAP%', importMap)
+    .replace('%HMR%', hmr ? ` ${hmr}` : '')
+    .replace('%STYLESHEETS%', styles.map(href => `<link rel="stylesheet" href="${href}">`).join('\n    '))
+    .replace('%SCRIPTS%', scripts.map(src => `<script type="module" src="${src}"></script>`).join('\n    '))
+}
 
 export interface UiEntryBuildOptions {
   root: string
@@ -35,7 +51,8 @@ export async function buildWeb(output = join(root, 'dist/web')): Promise<void> {
   const result = await build({
     ...bundleOptions,
     root,
-    plugins: [vue(), {
+    resolve: { ...bundleOptions.resolve, tsconfigPaths: true },
+    plugins: [vue(), tailwindcss(), {
       name: 'sad:shared-runtime-inputs',
       resolveId(id) {
         const path = normalizePath(id)
@@ -44,14 +61,14 @@ export async function buildWeb(output = join(root, 'dist/web')): Promise<void> {
       load(id) {
         const specifier = id.slice(1)
         if (!id.startsWith('\0') || !Object.hasOwn(shared, specifier)) return
-        const exports = `export * from ${JSON.stringify(specifier)};`
-        return specifier === '@satoriapp/rpc' ? `${exports} export { default } from ${JSON.stringify(specifier)};` : exports
+        return sharedModule(specifier)
       },
     }],
     build: {
-      write: false,
+      outDir: resolve(output, runtimeDirectory),
+      emptyOutDir: false,
       cssCodeSplit: false,
-      lib: { entry, formats: ['es'], cssFileName: 'runtime', fileName: (_format, name) => `${name}.js` },
+      lib: { entry, formats: ['es'], cssFileName: 'runtime', fileName: (_format, name) => `${name}-[hash].js` },
       rolldownOptions: {
         output: { chunkFileNames: 'assets/[name]-[hash].js', assetFileNames: 'assets/[name]-[hash][extname]' },
       },
@@ -59,19 +76,15 @@ export async function buildWeb(output = join(root, 'dist/web')): Promise<void> {
   })
   const generated = Array.isArray(result) ? result[0] : result
   if (!('output' in generated)) throw new Error('Expected a generated shared UI runtime bundle.')
-  const writes = generated.output.map(async file => {
-    const path = join(output, runtimeDirectory, file.fileName)
-    await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, file.type === 'chunk' ? file.code : file.source)
-  })
-  const template = await readFile(new URL('./index.html', import.meta.url), 'utf8')
-  const css = generated.output.filter(file => file.fileName.endsWith('.css'))
-    .map(file => `<link rel="stylesheet" href="/${runtimeDirectory}/${file.fileName}">`).join('\n    ')
-  const html = template.replace('%SCRIPT_HASH%', uiImportMapCspHash)
-    .replace('%IMPORT_MAP%', importMap)
-    .replace('%STYLESHEETS%', css)
-  await mkdir(output, { recursive: true })
-  await Promise.all([...writes, writeFile(join(output, 'index.html'), html)])
+  const entries = new Map<string, string>()
+  const styles: string[] = []
+  for (const file of generated.output) {
+    const url = `/${runtimeDirectory}/${file.fileName}`
+    if (file.type === 'chunk' && file.isEntry) entries.set(file.name, url)
+    if (file.fileName.endsWith('.css')) styles.push(url)
+  }
+  const html = await renderDocument(entries, styles)
+  await writeFile(join(output, 'index.html'), html)
 }
 
 // A workspace build list, not a runtime plugin catalog. Published plugins can
@@ -80,7 +93,8 @@ if (import.meta.main) {
   const packages = new URL('../../', import.meta.url)
   const entries = {
     chat: { index: 'ui/index.ts', person: 'ui/person.ts' },
-    'adapter-crossgram-qqnt': { index: 'ui/index.ts', login: 'ui/login.ts' },
+    'reply-suggestions': { index: 'ui/index.ts' },
+    'im/packages/qqnt': { index: 'ui/index.ts', login: 'ui/login.ts' },
     config: { network: 'ui/network/index.ts', settings: 'ui/settings/index.ts' },
   } satisfies Record<string, Record<string, string>>
   await Promise.all(Object.entries(entries).map(([name, entries]) => buildUiEntries({

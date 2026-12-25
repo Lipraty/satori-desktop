@@ -1,17 +1,31 @@
 import { apply, DeltaState, type Delta, type Mutation } from '@cordisjs/muon'
+import { copyOutput } from './wire.ts'
 
-function safe({ path, kind }: Mutation): boolean {
-  if (!kind || !path.every(key => typeof key === 'string'
-    ? key !== '__proto__' && key !== 'constructor' && key !== 'prototype'
-    : Number.isSafeInteger(key) && key >= 0 && key < 0xffffffff)) return false
-  if (kind.type === 'truncate') return Number.isSafeInteger(kind.count) && kind.count >= 0
-  return kind.type !== 'batch' || kind.items.every(safe)
+function valid(delta: Delta, { path, kind }: Mutation): boolean {
+  if (!delta || typeof delta !== 'object' || Array.isArray(delta)
+    || delta.p !== undefined && !Array.isArray(delta.p)
+    || !path.every(key => typeof key === 'string' || Number.isSafeInteger(key))
+    || !kind) return false
+  switch (kind.type) {
+    case 'replace':
+      return kind.value !== undefined
+    case 'append':
+      return typeof kind.value === 'string' || Array.isArray(kind.value)
+    case 'truncate':
+      return Number.isSafeInteger(kind.count) && kind.count >= 0
+    case 'delete':
+      return delta.v === undefined
+    case 'batch':
+      return kind.items.every((item, index) => valid(delta.v[index], item))
+  }
 }
 
-// Each frame resets Muon's path cursor. Never apply values shared by multiple
-// independent receivers (including a fan-out across the same local transport).
+// Each frame resets Muon's path cursor. Copy incoming values for ownership.
+// A batch may fail after applying earlier items, so replay it transactionally.
 export function applyDelta<T>(value: T, delta: Delta): T {
-  const mutation = new DeltaState().load(structuredClone(delta))
-  if (!safe(mutation)) throw new Error('Invalid RPC delta.')
-  return apply(value, mutation)
+  const owned = copyOutput(delta)
+  const mutation = new DeltaState().load(owned)
+  if (!valid(owned, mutation)) throw new Error('Invalid RPC delta.')
+  const baseline = mutation.kind.type === 'batch' ? structuredClone(value) : value
+  return apply(baseline, mutation)
 }

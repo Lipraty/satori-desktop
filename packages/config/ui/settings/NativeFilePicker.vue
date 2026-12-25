@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { FluentIcon, useContext } from '@satoriapp/ui'
+import { FolderOpen } from '@lucide/vue'
+import { Alert, AlertDescription, Button, useContext } from '@satoriapp/ui'
 import { shallowRef } from 'vue'
 
 const ctx = useContext()
@@ -22,35 +23,18 @@ async function pick() {
 </script>
 
 <template>
-  <div class="file-picker">
+  <div class="grid min-h-15.5 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 border-b py-3 max-[360px]:grid-cols-1 max-[360px]:justify-items-start">
     <div>
-      <strong>File picker</strong>
-      <p class="fluent-caption">Open the system file dialog.</p>
+      <strong class="font-medium">File picker</strong>
+      <p class="mt-1 text-xs text-muted-foreground">Open the system file dialog.</p>
     </div>
-    <button type="button" class="fluent-button" :disabled="running" @click="pick">
-      <FluentIcon name="FolderOpen" :size="16" />
+    <Button type="button" variant="outline" :disabled="running" @click="pick">
+      <FolderOpen />
       Choose a file
-    </button>
-    <p v-if="picked" role="status" class="path fluent-caption">{{ picked }}</p>
-    <p v-if="errorMessage" role="alert" class="fluent-alert path">{{ errorMessage }}</p>
+    </Button>
+    <p v-if="picked" role="status" class="col-span-full break-all text-xs text-muted-foreground">{{ picked }}</p>
+    <Alert v-if="errorMessage" variant="destructive" class="col-span-full break-all">
+      <AlertDescription>{{ errorMessage }}</AlertDescription>
+    </Alert>
   </div>
 </template>
-
-<style scoped>
-.file-picker {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px 16px;
-  min-height: 62px;
-  padding-block: 12px;
-  border-block-end: 1px solid var(--colorNeutralStroke2);
-}
-.file-picker strong { font-weight: var(--fontWeightSemibold); }
-.file-picker p { margin: 3px 0 0; }
-.path { grid-column: 1 / -1; overflow-wrap: anywhere; }
-
-@media (max-width: 360px) {
-  .file-picker { grid-template-columns: minmax(0, 1fr); justify-items: start; }
-}
-</style>

@@ -1,4 +1,4 @@
-import { encodeInput, isRpcFrame, type RpcFrame, type RpcTransport } from '@satoriapp/rpc'
+import { boundedResponse, decodeJson, encodeRequest, readEvent, readFrames, subscriptions, type RpcTransport } from '@satoriapp/rpc'
 import type { Context } from 'cordis'
 import { isLoopbackHost, MAX_BINARIES, MAX_BINARY_BYTES, MAX_FRAME_BYTES, MAX_METADATA_BYTES } from './wire.ts'
 
@@ -16,103 +16,13 @@ export function normalizeRemoteUrl(input: string, token?: string): string {
   return url.origin + url.pathname.replace(/\/+$/, '')
 }
 
-function encode(route: string, payload: unknown) {
-  const { json, binaries } = encodeInput(route, payload)
-  if (!binaries.length) return json
-  if (binaries.length > MAX_BINARIES || binaries.reduce((size, { data }) => size + data.byteLength, 0) > MAX_BINARY_BYTES)
-    throw new Error('RPC request body is too large.')
-  const form = new FormData()
-  form.append('rpc', json)
-  form.append('binaries', JSON.stringify(binaries.map(({ path }) => path)))
-  for (const [index, { data }] of binaries.entries()) form.append(String(index), new Blob([data]))
-  return form
-}
-
-async function readFrames(body: ReadableStream<Uint8Array>, receive: (frame: RpcFrame) => boolean) {
-  const reader = body.getReader()
-  const decoder = new TextDecoder('utf-8', { fatal: true })
-  let pending = new Uint8Array(0)
-  let size = 0
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) throw new Error(size ? 'Incomplete RPC frame.' : 'RPC stream ended without a terminal frame.')
-      let start = 0
-      for (;;) {
-        const end = value.indexOf(10, start)
-        const part = value.subarray(start, end < 0 ? value.length : end)
-        const previous = size
-        size += part.byteLength
-        if (size > MAX_FRAME_BYTES) throw new Error('RPC frame is too large.')
-        if (previous || end < 0) {
-          if (pending.length < size) {
-            const capacity = Math.min(MAX_FRAME_BYTES, Math.max(size, pending.length * 2, 4096))
-            const buffer = new Uint8Array(capacity)
-            buffer.set(pending.subarray(0, previous))
-            pending = buffer
-          }
-          pending.set(part, previous)
-        }
-        if (end < 0) break
-        // Empty lines keep idle responses alive without advancing the call.
-        if (size) {
-          const bytes = previous ? pending.subarray(0, size) : part
-          let frame: unknown
-          try { frame = JSON.parse(decoder.decode(bytes)) } catch { throw new Error('Invalid RPC frame.') }
-          if (!isRpcFrame(frame)) throw new Error('Invalid RPC frame.')
-          size = 0
-          if (!receive(frame)) {
-            // The result is already delivered. Let a healthy response reach
-            // EOF instead of cancelling every completed fetch in Chromium.
-            if (frame.type === 'return' || frame.type === 'error') {
-              const deadline = setTimeout(() => { void reader.cancel().catch(() => {}) }, 5000)
-              try { await reader.read() } finally { clearTimeout(deadline) }
-            }
-            return
-          }
-        }
-        start = end + 1
-        if (start === value.length) break
-      }
-    }
-  } finally {
-    void reader.cancel().catch(() => {})
-    reader.releaseLock()
-  }
-}
-
-async function readEnvelope(response: Response): Promise<unknown> {
-  if (!response.body) return
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let text = ''
-  let size = 0
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > MAX_METADATA_BYTES) {
-        await reader.cancel()
-        return
-      }
-      text += decoder.decode(value, { stream: true })
-    }
-    text += decoder.decode()
-    return JSON.parse(text)
-  } catch {
-    // No valid control envelope; use the HTTP status rather than the raw body.
-    return
-  } finally {
-    reader.releaseLock()
-  }
-}
-
 async function responseError(response: Response) {
-  const result = await readEnvelope(response)
+  const result: unknown = response.body
+    ? await boundedResponse(response.body, MAX_METADATA_BYTES).text().then(decodeJson).catch(() => undefined)
+    : undefined
   if (result && typeof result === 'object' && 'ok' in result && result.ok === false
     && 'error' in result && typeof result.error === 'string') return new Error(result.error)
-  return new Error(`RPC request failed (HTTP ${response.status}).`)
+  return new Error(`RPC result is unknown (HTTP ${response.status}).`)
 }
 
 function waitFor<T>(input: PromiseLike<T>, signal: AbortSignal): Promise<T> {
@@ -127,14 +37,14 @@ function waitFor<T>(input: PromiseLike<T>, signal: AbortSignal): Promise<T> {
   return promise
 }
 
-export function createHttpTransport(ctx: Context, baseUrl = '', token?: string): RpcTransport & { ready: Promise<void> } {
+export function createHttpTransport(ctx: Context, baseUrl = '', token?: string): RpcTransport {
   const base = baseUrl === '' ? '' : normalizeRemoteUrl(baseUrl, token)
   if (token && !base) normalizeRemoteUrl(location.origin, token)
   const events = new EventSource(`${base}/rpc/events`)
   const abort = new AbortController()
   const { signal } = abort
   const { promise: ready, resolve, reject } = Promise.withResolvers<void>()
-  const listeners = new Map<string, Set<{ listener: (payload: unknown) => void }>>()
+  const listeners = subscriptions(ctx.logger)
   const disconnectListeners = new Set<() => void>()
   const reconnectListeners = new Set<() => void>()
   let state: 'initial' | 'connected' | 'disconnected' = 'initial'
@@ -151,6 +61,7 @@ export function createHttpTransport(ctx: Context, baseUrl = '', token?: string):
   ctx.effect(() => () => {
     clearTimeout(timeout)
     events.close()
+    listeners.clear()
     const error = new Error('RPC transport closed.')
     abort.abort(error)
     reject(error)
@@ -176,26 +87,17 @@ export function createHttpTransport(ctx: Context, baseUrl = '', token?: string):
     }
   }, { signal })
   events.addEventListener('message', (event) => {
-    let message: unknown
-    try { message = JSON.parse(event.data) } catch { return }
-    if (!message || typeof message !== 'object' || !('topic' in message) || typeof message.topic !== 'string') return
-    const payload = 'payload' in message ? message.payload : undefined
-    const subscribers = listeners.get(message.topic)
-    if (!subscribers) return
-    for (const { listener } of subscribers) {
-      try { listener(payload && typeof payload === 'object' ? structuredClone(payload) : payload) }
-      catch { ctx.logger.error('An RPC event listener failed.') }
-    }
+    const message = readEvent(event.data)
+    if (message) listeners.emit(message.topic, message.payload)
   }, { signal })
 
   return {
-    ready,
-    start(route, payload, receive, fail) {
+    start(route, args, receive, fail) {
       signal.throwIfAborted()
       let body: string | FormData
       try {
         // Fix the entire input, including binary contents, at call time.
-        body = encode(route, payload)
+        body = encodeRequest(route, args, MAX_BINARIES, MAX_BINARY_BYTES)
       } catch (error) {
         let active = true
         queueMicrotask(() => {
@@ -206,16 +108,19 @@ export function createHttpTransport(ctx: Context, baseUrl = '', token?: string):
 
       const controller = new AbortController()
       let active = true
+      let dispatched = false
       let terminal = false
+      let lastSeq = -1
       const forget = () => {
         active = false
         signal.removeEventListener('abort', onDispose)
       }
-      const failCall = (error: unknown) => {
+      const failCall = (error: unknown, uncertain = dispatched) => {
         if (!active) return
         forget()
         controller.abort()
-        fail(error instanceof Error ? error : new Error(String(error)))
+        const cause = error instanceof Error ? error : new Error(String(error))
+        fail(uncertain ? new Error(`RPC result is unknown: ${cause.message}`, { cause }) : cause)
       }
       const onDispose = () => failCall(new Error('RPC transport closed.'))
       signal.addEventListener('abort', onDispose, { once: true })
@@ -226,16 +131,23 @@ export function createHttpTransport(ctx: Context, baseUrl = '', token?: string):
         const headers: Record<string, string> = { Accept: 'application/x-ndjson' }
         if (typeof body === 'string') headers['Content-Type'] = 'application/json'
         if (token) headers.Authorization = `Bearer ${token}`
+        dispatched = true
         const response = await fetch(`${base}/rpc`, {
           method: 'POST', headers, body, redirect: 'error', signal: controller.signal,
         })
-        if (!response.ok) throw await responseError(response)
+        if (!response.ok) {
+          failCall(await responseError(response), false)
+          return
+        }
         if (response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/x-ndjson'
             || !response.body)
           throw new Error(`Invalid RPC response (HTTP ${response.status}).`)
 
-        await readFrames(response.body, frame => {
+        await readFrames(response.body, MAX_FRAME_BYTES, frame => {
           if (!active) return false
+          // A repeated terminal frame must not close a still-active evaluation.
+          if (frame.seq <= lastSeq) return true
+          lastSeq = frame.seq
           terminal = frame.type === 'return' || frame.type === 'error'
           try {
             receive(frame)
@@ -254,16 +166,7 @@ export function createHttpTransport(ctx: Context, baseUrl = '', token?: string):
         controller.abort()
       }
     },
-    subscribe(topic, listener) {
-      const subscribers = listeners.get(topic) ?? new Set()
-      listeners.set(topic, subscribers)
-      const subscription = { listener }
-      subscribers.add(subscription)
-      return () => {
-        if (!subscribers.delete(subscription) || subscribers.size) return
-        listeners.delete(topic)
-      }
-    },
+    subscribe: listeners.subscribe,
     onDisconnect(listener: () => void) {
       disconnectListeners.add(listener)
       if (state === 'disconnected') listener()

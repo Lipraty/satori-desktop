@@ -1,45 +1,62 @@
 <script setup lang="ts">
-import { resolveMedia } from '@satoriapp/element'
-import MessageContent from '@satoriapp/element/browser'
-import type { ChatMessage } from '../../shared/protocol.ts'
-import { useContext } from '@satoriapp/ui'
-import { ContextMenuContent, ContextMenuItem, ContextMenuPortal, ContextMenuRoot, ContextMenuTrigger } from 'reka-ui'
-import { ref, watch } from 'vue'
-import type { TimelineMessage } from '../composables/useChatTimeline.ts'
+import ChatAvatar from './ChatAvatar.vue'
+import MessageBubble from './MessageBubble.vue'
+import { author, messageKey } from '../../shared/protocol.ts'
+import type { Universal } from '@satoriapp/protocol'
+import type { Submission } from '../composables/useChatDrafts.ts'
+import {
+  Button, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger,
+} from '@satoriapp/ui'
+import { computed } from 'vue'
 
 const props = defineProps<{
-  messages: readonly TimelineMessage[]
+  messages: readonly Universal.Message[]
+  submissions: readonly Submission[]
+  canRetry: boolean
+  gaps: ReadonlySet<string>
   selfId: string
+  channelId: string
   groupChat: boolean
   canDelete: boolean
   deleting: ReadonlySet<string>
-  portalTarget?: HTMLElement
 }>()
-const emit = defineEmits<{ copy: [message: ChatMessage], reply: [message: ChatMessage], delete: [message: ChatMessage, local: boolean], dismiss: [pendingId: string] }>()
-const mediaBase = useContext().get('mediaBase') ?? '/media/internal/'
-const brokenAvatars = ref(new Set<string>())
-watch(() => props.messages.map(message => message.user.avatar), avatars => {
-  for (const avatar of brokenAvatars.value) if (!avatars.includes(avatar)) brokenAvatars.value.delete(avatar)
-})
-const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
+const emit = defineEmits<{
+  copy: [message: Universal.Message]
+  retry: [id: symbol]
+  dismiss: [id: symbol]
+  copyPosition: [seq: string]
+  locate: [seq: string]
+  reply: [message: Universal.Message]
+  delete: [message: Universal.Message]
+}>()
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
-const fiveMinutes = 5 * 60 * 1000
+const messagesById = computed(() => {
+  const result = new Map<string, Universal.Message>()
+  for (const message of props.messages) if (message.id !== undefined) result.set(message.id, message)
+  return result
+})
+
+function lookupMessage(id: string, channelId?: string) {
+  const message = messagesById.value.get(id)
+  if (!message || channelId && channelId !== props.channelId) return
+  return { author: (message.user || message.member?.user) && author(message), content: message.content ?? '', seq: message.seq }
+}
 
 function sameDay(first: number, second: number) {
   const a = new Date(first), b = new Date(second)
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
 }
 
-function sameGroup(first?: TimelineMessage, second?: TimelineMessage) {
-  if (!first || !second || first.user.id !== second.user.id) return false
-  const gap = second.created_at - first.created_at
-  return gap >= 0 && gap < fiveMinutes && sameDay(first.created_at, second.created_at)
-}
+const joinedAbove = computed(() => props.messages.map((message, index) => {
+  const previous = props.messages[index - 1]
+  return !!previous?.user && previous.user.id === message.user?.id
+    && !props.gaps.has(messageKey(message)) && !startsDay(index)
+}))
 
 function startsDay(index: number) {
-  const current = props.messages[index].created_at
-  const previous = props.messages[index - 1]?.created_at
-  return previous === undefined || !sameDay(previous, current)
+  const current = props.messages[index].createdAt ?? props.messages[index].timestamp
+  const previous = props.messages[index - 1]?.createdAt ?? props.messages[index - 1]?.timestamp
+  return current !== undefined && (previous === undefined || !sameDay(previous, current))
 }
 
 function dayLabel(timestamp: number) {
@@ -49,130 +66,68 @@ function dayLabel(timestamp: number) {
   return sameDay(timestamp, today.getTime()) ? 'Yesterday' : dateFormat.format(timestamp)
 }
 
-function initials(name: string) {
-  const match = /^\s*(\S)\S*(?:\s+(\S))?/u.exec(name)
-  return match ? (match[1] + (match[2] ?? '')).toLocaleUpperCase() : '#'
-}
-
-function avatarUrl(avatar?: string) {
-  if (!avatar || brokenAvatars.value.has(avatar)) return
-  return resolveMedia(avatar, mediaBase)
-}
 </script>
 
 <template>
-  <ol class="messages" aria-label="Messages" aria-live="polite">
+  <ol class="grid list-none gap-0.5 p-0" aria-label="Messages">
     <li
-      v-for="(message, index) in messages" :key="'pending_id' in message ? `pending:${message.pending_id}` : message.uid" class="message-row"
-      :class="{ outgoing: message.user.id === selfId, 'group-start': !sameGroup(messages[index - 1], message), 'group-end': !sameGroup(message, messages[index + 1]) }"
+      v-for="(message, index) in messages" :key="messageKey(message)"
+      :data-message-seq="message.seq"
+      :class="{ 'mt-2': index > 0 && !joinedAbove[index] }"
     >
+      <div v-if="gaps.has(messageKey(message))" class="my-2 text-center text-xs text-muted-foreground">
+        <Button type="button" variant="ghost" size="xs" aria-label="Load missing history" @click="emit('locate', message.seq)">History gap · Load</Button>
+      </div>
       <time
-        v-if="startsDay(index)" class="day-separator"
-        :datetime="new Date(message.created_at).toISOString()"
-      >{{ dayLabel(message.created_at) }}</time>
-      <div class="message-line">
-        <span v-if="message.user.id !== selfId" class="avatar-slot" aria-hidden="true">
-          <span v-if="!sameGroup(message, messages[index + 1])" class="avatar">
-            <img
-              v-if="avatarUrl(message.user.avatar)" :src="avatarUrl(message.user.avatar)" alt=""
-              @error="message.user.avatar && brokenAvatars.add(message.user.avatar)"
-            >
-            <template v-else>{{ initials(message.user.name || message.user.id) }}</template>
-          </span>
+        v-if="startsDay(index)"
+        class="mt-2 mb-3 flex items-center gap-2 text-xs text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border"
+        :datetime="new Date((message.createdAt ?? message.timestamp)!).toISOString()"
+      >{{ dayLabel((message.createdAt ?? message.timestamp)!) }}</time>
+      <div data-scroll-anchor class="flex items-end gap-2" :class="{ 'flex-row-reverse': message.user?.id === selfId }">
+        <span v-if="message.user?.id !== selfId" class="block size-9 shrink-0" aria-hidden="true">
+          <ChatAvatar v-if="!joinedAbove[index + 1]" class="size-full text-xs font-medium" :name="author(message)"
+            :avatar="message.member?.avatar || message.user?.avatar" />
         </span>
-        <div v-if="'pending_id' in message" class="message-bubble" :class="{ failed: message.error !== undefined }">
-          <MessageContent v-if="message.content" :content="message.content" />
-          <ul v-if="message.attachments?.length" class="temporary-attachments">
-            <li v-for="(name, attachmentIndex) in message.attachments" :key="attachmentIndex">{{ name }}</li>
-          </ul>
-          <p v-if="message.error !== undefined" class="send-error" role="alert">
-            <span aria-hidden="true">!</span> Send not confirmed: {{ message.error }}
-            <button type="button" class="fluent-button" @click="emit('dismiss', message.pending_id)">Dismiss</button>
-          </p>
-          <p v-else-if="message.user.id === selfId" class="fluent-caption send-status" role="status">Sending…</p>
-        </div>
-        <ContextMenuRoot v-else>
-          <ContextMenuTrigger as-child>
-            <div class="message-bubble" tabindex="0" role="group" :aria-label="`Message from ${message.user.name || message.user.id}`">
-              <strong v-if="groupChat && message.user.id !== selfId && !sameGroup(messages[index - 1], message)" class="message-author">{{ message.user.name || message.user.id }}</strong>
-              <div class="bubble-content">
-                <MessageContent class="message-body" :content="message.content" />
-                <time class="message-time" :datetime="new Date(message.created_at).toISOString()">
-                  {{ timeFormat.format(message.created_at) }}
-                </time>
-              </div>
-            </div>
+        <ContextMenu>
+          <ContextMenuTrigger as-child class="select-text">
+            <MessageBubble
+              :own="message.user?.id === selfId" :joined-above="joinedAbove[index]" :joined-below="joinedAbove[index + 1]"
+              :author="groupChat && message.user?.id !== selfId && !joinedAbove[index] ? author(message) : undefined"
+              :message="message" :lookup-message="lookupMessage" tabindex="0" role="group" :aria-label="`Message from ${author(message)}`"
+              @locate="emit('locate', $event)"
+            />
           </ContextMenuTrigger>
-          <ContextMenuPortal :to="portalTarget">
-            <ContextMenuContent class="context-menu">
-              <ContextMenuItem class="context-item" @select="emit('copy', message)">Copy</ContextMenuItem>
-              <ContextMenuItem class="context-item" @select="emit('reply', message)">Reply</ContextMenuItem>
-              <sad-slot name="message.menu" :message="message" />
-              <ContextMenuItem class="context-item remove-item" :disabled="deleting.has(message.uid)" @select="emit('delete', message, !canDelete)">
-                {{ canDelete ? 'Delete' : 'Hide from history' }}
-              </ContextMenuItem>
-            </ContextMenuContent>
-          </ContextMenuPortal>
-        </ContextMenuRoot>
+          <ContextMenuContent>
+            <ContextMenuItem @select="emit('copy', message)">Copy</ContextMenuItem>
+            <ContextMenuItem :disabled="message.id === undefined" @select="emit('reply', message)">Reply</ContextMenuItem>
+            <ContextMenuItem @select="emit('copyPosition', message.seq)">Copy position</ContextMenuItem>
+            <sad-slot name="message.menu" :message="message" />
+            <ContextMenuItem v-if="canDelete && message.id !== undefined" variant="destructive"
+              :disabled="deleting.has(messageKey(message))" @select="emit('delete', message)">
+              Delete
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
       </div>
     </li>
   </ol>
+  <section v-if="submissions.length" class="mt-3 border-t pt-2" aria-label="Send operations">
+    <h3 class="mb-2 text-xs font-medium text-muted-foreground">Send operations</h3>
+    <ul class="grid list-none gap-2 p-0">
+      <li v-for="{ id, snapshot, error } in submissions" :key="id" class="rounded-lg border border-dashed px-3 py-2 [overflow-wrap:anywhere]">
+        <div v-if="error === undefined" class="text-xs font-medium text-muted-foreground" role="status">Sending…</div>
+        <div v-else class="text-xs font-medium text-destructive" role="alert">Send not confirmed: {{ error }}</div>
+        <div v-if="snapshot.reply" class="mt-1 text-xs text-muted-foreground">{{ snapshot.reply.author }}: {{ snapshot.reply.preview }}</div>
+        <div v-if="snapshot.text" class="whitespace-pre-wrap">{{ snapshot.text }}</div>
+        <div v-for="(file, i) in snapshot.files" :key="i" class="text-sm">{{ file.name }}</div>
+        <template v-if="error !== undefined">
+          <p class="my-1 text-xs text-muted-foreground">The message may already have been sent. Resending starts a new send.</p>
+          <div class="flex gap-1">
+            <Button type="button" variant="outline" size="xs" :disabled="!canRetry" @click="emit('retry', id)">Resend</Button>
+            <Button type="button" variant="outline" size="xs" @click="emit('dismiss', id)">Dismiss</Button>
+          </div>
+        </template>
+      </li>
+    </ul>
+  </section>
 </template>
-
-<style scoped>
-.messages { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
-.message-row.group-start:not(:first-child) { margin-block-start: 8px; }
-.day-separator {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 8px 0 12px;
-  color: var(--colorNeutralForeground3);
-  font-size: var(--fontSizeBase200);
-  line-height: var(--lineHeightBase200);
-}
-.day-separator::before, .day-separator::after { content: ''; flex: 1; height: 1px; background: var(--colorNeutralStroke2); }
-.message-line { display: flex; align-items: end; gap: 8px; }
-.outgoing .message-line { flex-direction: row-reverse; }
-.avatar-slot { display: block; flex: 0 0 30px; height: 30px; }
-.avatar {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  overflow: hidden;
-  border-radius: 50%;
-  background: var(--colorBrandBackground2);
-  color: var(--colorBrandForeground1);
-  font-size: var(--fontSizeBase200);
-  font-weight: var(--fontWeightSemibold);
-}
-.avatar img { width: 100%; height: 100%; object-fit: cover; }
-.message-bubble {
-  min-width: 0;
-  max-width: 65%;
-  padding: 6px 10px;
-  border: 1px solid var(--colorNeutralStroke2);
-  border-radius: 12px;
-  background: var(--colorNeutralBackground1);
-  overflow-wrap: anywhere;
-}
-.group-end:not(.outgoing) .message-bubble { border-end-start-radius: 3px; }
-.outgoing .message-bubble { border-color: var(--colorBrandStroke2); background: var(--colorBrandBackground2); }
-.group-end.outgoing .message-bubble { border-end-end-radius: 3px; }
-.message-author { display: block; color: var(--colorBrandForeground1); font-size: var(--fontSizeBase200); font-weight: var(--fontWeightSemibold); }
-.bubble-content { display: flex; align-items: end; gap: 12px; }
-.message-body { min-width: 0; }
-.message-time { flex: none; color: var(--colorNeutralForeground3); font-size: var(--fontSizeBase200); line-height: var(--lineHeightBase200); white-space: nowrap; }
-.context-menu { z-index: 20; min-width: 150px; padding: 4px; border: 1px solid var(--colorNeutralStroke2); border-radius: var(--borderRadiusLarge); background: var(--colorNeutralBackground1); box-shadow: var(--shadow1); }
-.context-item { padding: 7px 10px; border-radius: var(--borderRadiusMedium); cursor: pointer; outline: none; }
-.context-item[data-highlighted] { background: var(--colorNeutralBackgroundHover); }
-.context-item[data-disabled] { opacity: .5; cursor: default; }
-.remove-item { color: var(--colorStatusDangerForeground1); }
-.outgoing .message-bubble.failed { border-color: var(--colorStatusDangerForeground1); }
-.send-error { margin: 4px 0 0; color: var(--colorStatusDangerForeground1); }
-.send-error span { font-weight: var(--fontWeightSemibold); }
-.send-status { margin: 4px 0 0; }
-.temporary-attachments { margin: 4px 0 0; padding-inline-start: 20px; }
-@media (max-width: 760px) { .message-bubble { max-width: calc(100% - 38px); } }
-</style>
