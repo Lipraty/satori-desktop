@@ -1,4 +1,5 @@
 import type { Universal } from '@satoriapp/protocol'
+import { useContext, useTheme } from '@satoriapp/ui'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { messageKey, sameMessage, type ConversationTarget, type MessageEvent } from '../../shared/protocol.ts'
 import type { ChatSessionContext } from './useChatSession.ts'
@@ -57,7 +58,9 @@ export function useChatTimeline({ im, actionError, isDisposed }: ChatSessionCont
 
   const messageList = shallowRef<HTMLDivElement | null>(null)
   const floatingRegion = shallowRef<HTMLElement | null>(null)
+  const { reducedMotion } = useTheme()
   let follow = true
+  let rememberedTop = 0
   let anchor: { node: HTMLElement, offset: number } | undefined
   let position: string | undefined
   let read: string | undefined
@@ -96,7 +99,8 @@ export function useChatTimeline({ im, actionError, isDisposed }: ChatSessionCont
   }
 
   function remember(list: HTMLDivElement) {
-    follow = !hasNewer.value && list.scrollHeight - list.scrollTop - list.clientHeight <= 4
+    rememberedTop = list.scrollTop
+    follow = !hasNewer.value && list.scrollHeight - rememberedTop - list.clientHeight <= 4
     const top = list.getBoundingClientRect().top
     anchor = undefined
     if (!follow) {
@@ -112,7 +116,8 @@ export function useChatTimeline({ im, actionError, isDisposed }: ChatSessionCont
 
   function onScroll() {
     const list = messageList.value
-    if (list?.clientHeight) remember(list)
+    // A scroll from restore() can arrive after the next frame has already grown the composer.
+    if (list?.clientHeight && list.scrollTop !== rememberedTop) remember(list)
   }
 
   function restore() {
@@ -134,13 +139,17 @@ export function useChatTimeline({ im, actionError, isDisposed }: ChatSessionCont
       return
     }
     position = undefined
-    const node = list.querySelector<HTMLElement>(`[data-message-seq="${seq}"]`)
-    if (!node) return
-    node.scrollIntoView({ block: 'center' })
+    const bubble = list.querySelector<HTMLElement>(`[data-message-seq="${seq}"] [data-scroll-anchor]`)
+    if (!bubble) return
+    const top = list.getBoundingClientRect().top
+    const box = bubble.getBoundingClientRect()
+    const space = visibleBottom(list) - top
+    list.scrollTop += box.top - top - Math.max(0, (space - box.height) / 2)
     remember(list)
-    const bubble = node.querySelector<HTMLElement>('[role="group"]')
-    bubble?.focus({ preventScroll: true })
-    bubble?.animate([{ outline: '2px solid var(--primary)' }, { outline: '2px solid transparent' }], { duration: 1400 })
+    bubble.focus({ preventScroll: true })
+    if (!reducedMotion.value) {
+      bubble.animate([{ outline: '2px solid var(--primary)' }, { outline: '2px solid transparent' }], { duration: 1100, easing: 'ease-out' })
+    }
   }
 
   watch([messageList, floatingRegion], ([list], _, cleanup) => {
@@ -170,9 +179,22 @@ export function useChatTimeline({ im, actionError, isDisposed }: ChatSessionCont
   }
 
   function receive(events: MessageEvent[]) {
+    const previous = messages.value.at(-1)
     request.value?.changes.push(...events)
     commit(messages.value.slice(), events, !follow)
-    void nextTick(restore)
+    const latest = messages.value.at(-1)
+    void nextTick(() => {
+      restore()
+      // Only a live append at the bottom, never history, a reconnect or an edit.
+      if (!follow || request.value || reducedMotion.value || !latest || latest !== messages.value.at(-1)) return
+      if (previous && compare(previous, latest) >= 0) return
+      const list = messageList.value
+      if (!list?.clientHeight) return
+      const bubble = list.querySelector<HTMLElement>(`[data-message-seq="${latest.seq}"] [data-scroll-anchor]`)
+      if (bubble) bubble.animate([{ opacity: .3, scale: .975 }, { opacity: 1, scale: 1 }], {
+        duration: 240, easing: getComputedStyle(bubble).getPropertyValue('--ease-smooth'),
+      })
+    })
   }
 
   function cancelPage() {
@@ -270,6 +292,7 @@ export function useChatTimeline({ im, actionError, isDisposed }: ChatSessionCont
   }, { flush: 'sync' })
 
   const revision = ref(0)
+  onScopeDispose(useContext().rpc.on('config.rebuildWindows', () => { revision.value++ }))
   watch([selectedId, observing, revision], ([id, sn], _, cleanup) => {
     const address = target()
     if (!id || !address || sn === undefined) return

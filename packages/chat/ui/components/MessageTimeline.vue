@@ -1,22 +1,20 @@
 <script setup lang="ts">
 import ChatAvatar from './ChatAvatar.vue'
 import MessageBubble from './MessageBubble.vue'
-import { author, messageKey } from '../../shared/protocol.ts'
+import { author, messageKey, type ChannelTarget, type ConversationTarget } from '../../shared/protocol.ts'
 import type { Universal } from '@satoriapp/protocol'
 import type { Submission } from '../composables/useChatDrafts.ts'
 import {
   Button, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger,
 } from '@satoriapp/ui'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 const props = defineProps<{
   messages: readonly Universal.Message[]
   submissions: readonly Submission[]
   canRetry: boolean
   gaps: ReadonlySet<string>
-  selfId: string
-  channelId: string
-  groupChat: boolean
+  conversation: ChannelTarget & { resource: ConversationTarget }
   canDelete: boolean
   deleting: ReadonlySet<string>
 }>()
@@ -29,6 +27,20 @@ const emit = defineEmits<{
   reply: [message: Universal.Message]
   delete: [message: Universal.Message]
 }>()
+const selfId = computed(() => props.conversation.self_id)
+const groupChat = computed(() => props.conversation.resource.channel.type === 0)
+// A fast send shouldn't insert a full operation row for a single frame.
+const sending = computed(() => props.submissions.some(item => item.error === undefined))
+const showSending = ref(false)
+watch(sending, (pending, _, cleanup) => {
+  if (!pending) return
+  const timer = setTimeout(() => { showSending.value = true }, 150)
+  cleanup(() => {
+    clearTimeout(timer)
+    showSending.value = false
+  })
+}, { immediate: true })
+const operations = computed(() => showSending.value ? props.submissions : props.submissions.filter(item => item.error !== undefined))
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const messagesById = computed(() => {
   const result = new Map<string, Universal.Message>()
@@ -38,7 +50,7 @@ const messagesById = computed(() => {
 
 function lookupMessage(id: string, channelId?: string) {
   const message = messagesById.value.get(id)
-  if (!message || channelId && channelId !== props.channelId) return
+  if (!message || channelId && channelId !== props.conversation.channel_id) return
   return { author: (message.user || message.member?.user) && author(message), content: message.content ?? '', seq: message.seq }
 }
 
@@ -69,11 +81,11 @@ function dayLabel(timestamp: number) {
 </script>
 
 <template>
-  <ol class="grid list-none gap-0.5 p-0" aria-label="Messages">
+  <ol class="content-in grid list-none grid-cols-1 p-0" aria-label="Messages">
     <li
       v-for="(message, index) in messages" :key="messageKey(message)"
       :data-message-seq="message.seq"
-      :class="{ 'mt-2': index > 0 && !joinedAbove[index] }"
+      :class="index > 0 && (joinedAbove[index] ? 'mt-0.5' : 'mt-(--chat-group-gap)')"
     >
       <div v-if="gaps.has(messageKey(message))" class="my-2 text-center text-xs text-muted-foreground">
         <Button type="button" variant="ghost" size="xs" aria-label="Load missing history" @click="emit('locate', message.seq)">History gap · Load</Button>
@@ -83,38 +95,58 @@ function dayLabel(timestamp: number) {
         class="mt-2 mb-3 flex items-center gap-2 text-xs text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border"
         :datetime="new Date((message.createdAt ?? message.timestamp)!).toISOString()"
       >{{ dayLabel((message.createdAt ?? message.timestamp)!) }}</time>
-      <div data-scroll-anchor class="flex items-end gap-2" :class="{ 'flex-row-reverse': message.user?.id === selfId }">
+      <div class="slot-stack mb-1 max-h-[min(20cqh,8rem)] w-fit max-w-[75%]" :class="message.user?.id === selfId ? 'ml-auto' : 'ml-11'">
+        <sad-slot name="message.top" :message="message" :conversation="conversation" />
+      </div>
+      <div class="flex items-end gap-2" :class="{ 'flex-row-reverse': message.user?.id === selfId }">
         <span v-if="message.user?.id !== selfId" class="block size-9 shrink-0" aria-hidden="true">
           <ChatAvatar v-if="!joinedAbove[index + 1]" class="size-full text-xs font-medium" :name="author(message)"
+            :login="conversation.resource.login" :channel="conversation.resource.channel" :guild="message.guild ?? conversation.resource.guild"
+            :user="message.user ?? message.member?.user" :member="message.member"
             :avatar="message.member?.avatar || message.user?.avatar" />
         </span>
+        <div class="slot-actions max-w-[min(15%,5rem)] shrink-0 self-center" :class="{ 'order-last': message.user?.id === selfId }">
+          <sad-slot name="message.left" :message="message" :conversation="conversation" />
+        </div>
         <ContextMenu>
           <ContextMenuTrigger as-child class="select-text">
             <MessageBubble
+              data-scroll-anchor
               :own="message.user?.id === selfId" :joined-above="joinedAbove[index]" :joined-below="joinedAbove[index + 1]"
               :author="groupChat && message.user?.id !== selfId && !joinedAbove[index] ? author(message) : undefined"
               :message="message" :lookup-message="lookupMessage" tabindex="0" role="group" :aria-label="`Message from ${author(message)}`"
               @locate="emit('locate', $event)"
-            />
+            >
+              <template #overlay>
+                <sad-slot name="message.overlay" :message="message" :conversation="conversation" />
+              </template>
+            </MessageBubble>
           </ContextMenuTrigger>
-          <ContextMenuContent>
+          <ContextMenuContent class="max-w-[90vw]">
             <ContextMenuItem @select="emit('copy', message)">Copy</ContextMenuItem>
             <ContextMenuItem :disabled="message.id === undefined" @select="emit('reply', message)">Reply</ContextMenuItem>
             <ContextMenuItem @select="emit('copyPosition', message.seq)">Copy position</ContextMenuItem>
-            <sad-slot name="message.menu" :message="message" />
+            <sad-slot name="message.menu" :message="message" :conversation="conversation" />
             <ContextMenuItem v-if="canDelete && message.id !== undefined" variant="destructive"
               :disabled="deleting.has(messageKey(message))" @select="emit('delete', message)">
               Delete
             </ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
+        <div class="slot-actions max-w-[min(15%,5rem)] shrink-0 self-center" :class="{ 'order-first': message.user?.id === selfId }">
+          <sad-slot name="message.right" :message="message" :conversation="conversation" />
+        </div>
+      </div>
+      <div class="slot-stack mt-1 max-h-[min(35cqh,16rem)] w-fit max-w-[75%]" :class="message.user?.id === selfId ? 'ml-auto' : 'ml-11'">
+        <sad-slot name="message.bottom" :message="message" :conversation="conversation" />
       </div>
     </li>
   </ol>
-  <section v-if="submissions.length" class="mt-3 border-t pt-2" aria-label="Send operations">
+  <span v-if="sending && !showSending" class="sr-only" role="status">Sending…</span>
+  <section v-if="operations.length" class="content-in mt-3 border-t pt-2" aria-label="Send operations">
     <h3 class="mb-2 text-xs font-medium text-muted-foreground">Send operations</h3>
     <ul class="grid list-none gap-2 p-0">
-      <li v-for="{ id, snapshot, error } in submissions" :key="id" class="rounded-lg border border-dashed px-3 py-2 [overflow-wrap:anywhere]">
+      <li v-for="{ id, snapshot, error } in operations" :key="id" class="rounded-lg border border-dashed px-3 py-2 [overflow-wrap:anywhere]">
         <div v-if="error === undefined" class="text-xs font-medium text-muted-foreground" role="status">Sending…</div>
         <div v-else class="text-xs font-medium text-destructive" role="alert">Send not confirmed: {{ error }}</div>
         <div v-if="snapshot.reply" class="mt-1 text-xs text-muted-foreground">{{ snapshot.reply.author }}: {{ snapshot.reply.preview }}</div>

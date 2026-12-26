@@ -14,13 +14,13 @@ const focused = useWindowFocus()
 <template>
   <div class="grid h-dvh grid-rows-[2.75rem_minmax(0,1fr)] bg-muted/60">
     <header
-      class="system-bar grid items-center pr-3 pl-4 transition-opacity select-none"
+      class="system-bar grid items-center gap-2 pr-3 pl-4 transition-opacity select-none"
       :class="[macOS ? 'mac' : 'grid-cols-[1fr_auto]', { 'opacity-65': !focused }]"
     >
       <h1 class="flex items-center gap-2 truncate" :class="{ 'col-start-2 font-medium': macOS }">
         <MessageCircle v-if="!macOS" class="size-5 text-sidebar-primary" />Satori Desktop
       </h1>
-      <div class="flex items-center justify-self-end gap-1 [-webkit-app-region:no-drag]">
+      <div class="slot-actions max-w-[min(100%,40vw)] justify-self-end [-webkit-app-region:no-drag]">
         <sad-slot name="system-actions" />
       </div>
     </header>

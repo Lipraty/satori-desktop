@@ -79,7 +79,7 @@ export async function mountElectron(ctx: Context, ui: UI, dev = false) {
     if (app.isQuitting) return
     if (!window || window.isDestroyed()) {
       const opened = window = windows.open({
-        url: UI_DOCUMENT, preload, width: 900, height: 620,
+        url: UI_DOCUMENT, preload, width: 1076, height: 653, minWidth: 1076, minHeight: 653,
         titleBarStyle: 'hidden',
         ...(process.platform === 'darwin'
           ? { trafficLightPosition: { x: 12, y: 14 } }

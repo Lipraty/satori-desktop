@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { Check, Ellipsis, RotateCw, Trash2, X } from '@lucide/vue'
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Switch } from '@satoriapp/ui'
+import { TooltipProvider } from 'reka-ui'
 import { computed, ref } from 'vue'
 import type { ConfigTreeEntry } from '../../shared/protocol.ts'
 import type { ConfigTree } from '../useConfigEditor.ts'
+import IconButton from '../components/IconButton.vue'
 import StatusDot from './StatusDot.vue'
 
 const props = defineProps<{ entry: ConfigTreeEntry, editor: ConfigTree }>()
@@ -31,13 +33,15 @@ function reload() {
         :title="entry.disabled ? 'Disabled' : 'Enabled'"
         @update:model-value="toggle(entry, $event)"
       />
-      <Button type="button" size="sm" variant="ghost" class="max-sm:size-8 max-sm:px-0" title="Cancel" :disabled="busy || !dirty" @click="discard(entry.id)">
-        <X class="sm:hidden" /><span class="max-sm:sr-only">Cancel</span>
-      </Button>
-      <Button type="submit" :form="`plugin-config-${entry.id}`" size="sm" class="max-sm:size-8 max-sm:px-0" title="Save"
-        :disabled="busy || !!saveError || !dirty" @click="!($event.currentTarget as HTMLButtonElement).form && save(entry.id)">
-        <Check class="sm:hidden" /><span class="max-sm:sr-only">Save</span>
-      </Button>
+      <TooltipProvider :delay-duration="350" ignore-non-keyboard-focus>
+        <div class="ml-1 flex items-center gap-1 border-l pl-3 max-sm:ml-0 max-sm:pl-1">
+          <IconButton label="Cancel" :disabled="busy || !dirty" @click="discard(entry.id)"><X /></IconButton>
+          <IconButton type="submit" :form="`plugin-config-${entry.id}`" label="Save" variant="default"
+            :disabled="busy || !!saveError || !dirty" @click="!($event.currentTarget as HTMLButtonElement).form && save(entry.id)">
+            <Check />
+          </IconButton>
+        </div>
+      </TooltipProvider>
       <DropdownMenu :modal="false">
         <DropdownMenuTrigger as-child>
           <Button ref="actionsButton" type="button" size="icon-sm" variant="ghost" aria-label="Plugin actions" title="Plugin actions" :disabled="busy"><Ellipsis /></Button>
@@ -50,7 +54,7 @@ function reload() {
       <Dialog v-model:open="confirm">
         <DialogContent @close-auto-focus.prevent="actionsButton?.$el.focus()">
           <DialogHeader>
-            <DialogTitle class="break-all">Remove {{ entry.label ?? entry.name }}?</DialogTitle>
+            <DialogTitle class="break-all pr-8 leading-snug">Remove {{ entry.label ?? entry.name }}?</DialogTitle>
             <DialogDescription>{{ saveError ?? (index.children.get(entry.id)?.length ? 'This also removes all entries in the group.' : 'This removes the entry from the configuration.') }}</DialogDescription>
           </DialogHeader>
           <DialogFooter>

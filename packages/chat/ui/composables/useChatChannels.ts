@@ -12,7 +12,7 @@ interface ChannelView<T> extends ChannelTarget {
   avatar?: string
 }
 
-function present<T extends ConversationTarget & Partial<Pick<Universal.Conversation, 'message'>>>(resource: T): ChannelView<T> {
+export function present<T extends ConversationTarget & Partial<Pick<Universal.Conversation, 'message'>>>(resource: T): ChannelView<T> {
   const { login, channel, user, message } = resource
   const guild = resource.guild ?? message?.guild
   const peer = channel.type === 1 && user?.id !== login.user?.id ? user : undefined

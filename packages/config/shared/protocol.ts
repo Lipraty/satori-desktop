@@ -1,4 +1,5 @@
 import type {} from '@satoriapp/rpc'
+import type { MediaUsage } from '@satoriapp/storage'
 import type {} from 'schemastery'
 
 export interface NetworkLogin {
@@ -21,6 +22,7 @@ declare module '@satoriapp/rpc' {
     'config.update': (params: ConfigUpdateParams & { base: string }) => Promise<ConfigMutationResult>
     'config.remove': (params: { id: string }) => Promise<ConfigMutationResult>
     'config.reload': (params: { id: string }) => Promise<ConfigMutationResult>
+    'config.mediaUsage': () => Promise<MediaUsage | null>
     'config.storage': (params: { action: StorageAction }) => Promise<StorageResult>
     'adapter.logins': (params?: { watch?: boolean }) => Promise<NetworkLogin[]>
     'network.snapshot': (params?: { watch?: boolean }) => Promise<NetworkSnapshot>

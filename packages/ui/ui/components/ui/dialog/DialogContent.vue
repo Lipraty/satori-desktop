@@ -12,6 +12,7 @@ import {
   useForwardPropsEmits,
 } from 'reka-ui'
 import { Button } from '@/components/ui/button'
+import { releaseFocus } from '../surface.ts'
 import DialogOverlay from './DialogOverlay.vue'
 
 defineOptions({
@@ -34,7 +35,8 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
     <DialogContent
       data-slot="dialog-content"
       v-bind="{ ...$attrs, ...forwarded }"
-      :class="cn('bg-popover text-popover-foreground data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 ring-foreground/5 grid max-h-[calc(100dvh-2rem)] max-w-[calc(100%-2rem)] gap-6 overflow-y-auto rounded-4xl p-6 text-sm wrap-anywhere ring-1 duration-100 sm:max-w-md fixed top-1/2 left-1/2 z-50 w-full -translate-x-1/2 -translate-y-1/2 outline-none', props.class)"
+      @leave="releaseFocus"
+      :class="cn('surface bg-popover text-popover-foreground ring-foreground/5 grid max-h-[calc(100dvh-2rem)] max-w-[calc(100%-2rem)] gap-6 overflow-y-auto rounded-4xl p-6 text-sm wrap-anywhere ring-1 sm:max-w-md fixed top-1/2 left-1/2 z-50 w-full -translate-x-1/2 -translate-y-1/2 outline-none', props.class)"
     >
       <slot />
 

@@ -12,7 +12,6 @@ const props = defineProps<{ logins?: readonly Universal.Login[], accountError: s
 const im = useIM()
 const emit = defineEmits<{ close: [], created: [target: ConversationTarget], retry: [] }>()
 const open = ref(true)
-const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
 const userInput = ref<{ $el: HTMLInputElement } | null>(null)
 const accounts = computed(() => props.accountError ? undefined :
   props.logins?.filter(login => login.status === Universal.Status.ONLINE && login.features.includes('user.channel.create')))
@@ -25,19 +24,9 @@ const userId = ref('')
 const submitting = ref(false)
 const submitError = ref('')
 
-function setOpen(value: boolean) {
-  open.value = value
-  if (!value) emit('close')
-}
-
 function focusUserInput(event: Event) {
   event.preventDefault()
   userInput.value?.$el.focus()
-}
-
-function restoreFocus(event: Event) {
-  event.preventDefault()
-  previouslyFocused?.focus()
 }
 
 onBeforeUnmount(() => { open.value = false })
@@ -45,14 +34,14 @@ onBeforeUnmount(() => { open.value = false })
 async function createChat() {
   const selected = account.value
   const id = userId.value.trim()
-  if (!selected || !id || submitting.value) return
+  if (!open.value || !selected || !id || submitting.value) return
   submitting.value = true
   submitError.value = ''
   try {
     const channel = await im.login(selected).createDirectChannel(id)
     if (open.value) {
       emit('created', { login: selected, channel, user: { id } })
-      setOpen(false)
+      open.value = false
     }
   } catch (cause) {
     submitError.value = String(cause)
@@ -64,10 +53,10 @@ async function createChat() {
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="setOpen">
+  <Dialog v-model:open="open">
     <DialogContent
       class="max-h-[calc(100vh-24px)] w-[calc(100vw-24px)] gap-4 overflow-y-auto sm:max-w-[360px]"
-      @open-auto-focus="focusUserInput" @close-auto-focus="restoreFocus" @pointer-down-outside.prevent
+      @open-auto-focus="focusUserInput" @close-auto-focus="emit('close')" @pointer-down-outside.prevent
     >
       <DialogHeader>
         <DialogTitle>New chat</DialogTitle>
@@ -103,7 +92,7 @@ async function createChat() {
         </div>
         <Alert v-if="submitError" variant="destructive"><AlertDescription class="break-words">{{ submitError }}</AlertDescription></Alert>
         <DialogFooter>
-          <Button type="button" variant="outline" @click="setOpen(false)">{{ submitting ? 'Close' : 'Cancel' }}</Button>
+          <Button type="button" variant="outline" @click="open = false">{{ submitting ? 'Close' : 'Cancel' }}</Button>
           <Button type="submit" :disabled="!account || !userId.trim() || submitting">
             {{ submitting ? 'Opening…' : 'Open chat' }}
           </Button>

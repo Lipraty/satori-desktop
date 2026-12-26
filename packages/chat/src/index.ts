@@ -14,6 +14,10 @@ export default defineComponent({
   inject: ['im', 'rpc'],
   apply(ctx) {
     const { im, rpc } = ctx
+    ctx.on('chat/windows/rebuild', () => {
+      rpc.emit('config.rebuildWindows', null)
+      return true
+    })
     const conversationChanged = Symbol('chat/conversations')
     ctx.on('im/event', ({ type }) => {
       if (conversationEvents.includes(type)) ctx.emit(conversationChanged)

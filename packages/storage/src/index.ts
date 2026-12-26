@@ -9,6 +9,8 @@ declare module 'cordis' {
   }
 }
 
+export type MediaUsage = Record<'images' | 'videos' | 'audio' | 'files', { count: number, bytes: number }>
+
 function rangeOf(range: string | null, size: number) {
   const match = range?.match(/^bytes=(\d*)-(\d*)$/i)
   if (!match || !match[1] && !match[2]) return
@@ -42,12 +44,7 @@ export default class Storage extends Service {
       if (this.clearing) await this.clearing
       const key = createHash('sha256').update(url.href).digest('hex')
       const entry = this.cache.dir(key)
-      const lease = Promise.withResolvers<void>()
-      this.active.add(lease.promise)
-      const release = () => {
-        this.active.delete(lease.promise)
-        lease.resolve()
-      }
+      const release = this.hold()
       try {
         const hit = await this.read(entry, init.headers instanceof Headers ? init.headers.get('range') : null)
         if (hit) {
@@ -96,11 +93,51 @@ export default class Storage extends Service {
     }, { prepend: true })
   }
 
-  private async read(entry: DirRef, range: string | null) {
+  private hold() {
+    const lease = Promise.withResolvers<void>()
+    this.active.add(lease.promise)
+    return () => {
+      this.active.delete(lease.promise)
+      lease.resolve()
+    }
+  }
+
+  private async metadata(entry: DirRef) {
     const file = entry.file('body')
+    const { size } = await this.ctx.std.fs.stat(file.url)
+    return { file, size, type: await entry.file('type').text() }
+  }
+
+  async usage(signal: AbortSignal): Promise<MediaUsage> {
+    if (this.clearing) await this.clearing
+    const release = this.hold()
+    const usage: MediaUsage = {
+      images: { count: 0, bytes: 0 }, videos: { count: 0, bytes: 0 },
+      audio: { count: 0, bytes: 0 }, files: { count: 0, bytes: 0 },
+    }
     try {
-      const { size } = await this.ctx.std.fs.stat(file.url)
-      const headers = new Headers({ 'accept-ranges': 'bytes', 'content-type': await entry.file('type').text() })
+      if (!await this.ctx.std.fs.exists(this.cache.url)) return usage
+      for await (const entry of this.cache.list()) {
+        signal.throwIfAborted()
+        // Only published entries have a URL digest. In-progress downloads use temporary UUIDs.
+        if (entry.type !== 'directory' || !/^[a-f0-9]{64}$/.test(entry.name)) continue
+        const { type, size } = await this.metadata(entry)
+        const mime = type.toLowerCase()
+        const group = mime.startsWith('image/') ? usage.images : mime.startsWith('video/') ? usage.videos
+          : mime.startsWith('audio/') ? usage.audio : usage.files
+        group.count++
+        group.bytes += size
+      }
+      return usage
+    } finally {
+      release()
+    }
+  }
+
+  private async read(entry: DirRef, range: string | null) {
+    try {
+      const { file, size, type } = await this.metadata(entry)
+      const headers = new Headers({ 'accept-ranges': 'bytes', 'content-type': type })
       const slice = rangeOf(range, size)
       if (!slice) {
         headers.set('content-length', String(size))

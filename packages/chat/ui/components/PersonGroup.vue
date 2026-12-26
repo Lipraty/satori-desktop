@@ -27,9 +27,15 @@ const { items: members, loading: loadingMembers, error: memberError, hasMore: mo
 
 <template>
   <article>
-    <ChatAvatar class="mx-auto mb-4 size-20 text-2xl font-semibold" :name="guild.name || guild.id" :avatar="guild.avatar" />
+    <ChatAvatar class="mx-auto mb-4 size-20 text-2xl font-semibold" :name="guild.name || guild.id" :avatar="guild.avatar" :login="login" :guild="guild" />
     <h2 class="text-center text-xl font-semibold [overflow-wrap:anywhere]">{{ guild.name || guild.id }}</h2>
     <p class="mt-2 text-center text-xs text-muted-foreground [overflow-wrap:anywhere]">View as {{ accountLabel(login) }}</p>
+    <div class="slot-actions mt-3">
+      <sad-slot name="person.guild.actions" :login="login" :guild="guild" />
+    </div>
+    <div class="slot-stack mt-3">
+      <sad-slot name="person.guild.info" :login="login" :guild="guild" />
+    </div>
     <section class="mt-5 text-left" aria-label="Channels">
       <h3 class="font-medium">Channels</h3>
       <ul class="mt-2 grid justify-items-start gap-1.5">
@@ -42,7 +48,7 @@ const { items: members, loading: loadingMembers, error: memberError, hasMore: mo
           <span v-else>{{ channel.name || channel.id }}</span>
         </li>
       </ul>
-      <p v-if="loadingChannels" class="mt-2 text-xs text-muted-foreground" role="status">Loading channels…</p>
+      <p v-if="loadingChannels" class="loading-status mt-2 text-xs text-muted-foreground" role="status">Loading channels…</p>
       <Alert v-else-if="channelError" variant="destructive" class="mt-2 [overflow-wrap:anywhere]">
         <AlertDescription class="text-xs">{{ channelError }}</AlertDescription>
       </Alert>
@@ -55,13 +61,17 @@ const { items: members, loading: loadingMembers, error: memberError, hasMore: mo
     </section>
     <section class="mt-5 text-left" aria-label="Members">
       <h3 class="font-medium">Members</h3>
-      <ul class="mt-2 grid justify-items-start gap-1.5">
-        <li v-for="member in members" :key="member.user!.id" class="flex max-w-full items-center gap-2 [overflow-wrap:anywhere]">
-          <ChatAvatar class="size-7 text-xs" :name="displayName(member.user!, member)" :avatar="member.avatar || member.user!.avatar" />
-          {{ displayName(member.user!, member) }}
+      <ul class="mt-2 grid grid-cols-1 gap-1.5">
+        <li v-for="member in members" :key="member.user!.id" class="flex items-center gap-2">
+          <ChatAvatar class="size-7 text-xs" :name="displayName(member.user!, member)" :avatar="member.avatar || member.user!.avatar"
+            :login="login" :guild="guild" :user="member.user" :member="member" />
+          <span class="min-w-0 [overflow-wrap:anywhere]">{{ displayName(member.user!, member) }}</span>
+          <span class="slot-actions max-w-[40%]">
+            <sad-slot name="person.member.actions" :login="login" :guild="guild" :member="member" />
+          </span>
         </li>
       </ul>
-      <p v-if="loadingMembers" class="mt-2 text-xs text-muted-foreground" role="status">Loading members…</p>
+      <p v-if="loadingMembers" class="loading-status mt-2 text-xs text-muted-foreground" role="status">Loading members…</p>
       <Alert v-else-if="memberError" variant="destructive" class="mt-2 [overflow-wrap:anywhere]">
         <AlertDescription class="text-xs">{{ memberError }}</AlertDescription>
       </Alert>

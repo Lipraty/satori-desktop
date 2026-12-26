@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { Button, Input, NativeSelect, NativeSelectOption, Switch } from '@satoriapp/ui'
+import { Minus, Plus, X } from '@lucide/vue'
+import { Input, NativeSelect, NativeSelectOption, Switch } from '@satoriapp/ui'
 import Schema from 'schemastery'
-import { computed, useId } from 'vue'
+import { computed, h, nextTick, useId, useTemplateRef } from 'vue'
 import { isMaskedSecret } from '../../shared/protocol.ts'
+import IconButton from './IconButton.vue'
 
 const props = defineProps<{
   schema?: unknown
@@ -24,10 +26,15 @@ const node = computed(() => {
 const meta = computed(() => ({ ...node.value.meta, ...source.value.meta }))
 const secret = computed(() => meta.value.role === 'secret')
 const value = computed(() => props.modelValue === undefined ? meta.value.default : props.modelValue)
+const secretHint = computed(() => secret.value && (value.value === null || isMaskedSecret(value.value)))
 const description = computed(() => {
   const text = meta.value.description
   return typeof text === 'string' ? text : text?.en ?? text?.['']
 })
+function Description() {
+  return h('p', { id: `${id}-description`, class: 'mt-0.5 text-xs text-pretty text-muted-foreground' },
+    description.value?.split(/`([^`\n]+)`/).map((text, i) => i % 2 ? h('code', { class: 'text-foreground/75' }, text) : text))
+}
 const object = computed(() => value.value && typeof value.value === 'object' && !Array.isArray(value.value)
   ? value.value as Record<string, unknown> : {})
 const fields = computed(() => {
@@ -51,6 +58,19 @@ function setField(key: string, next: unknown) {
   emit('update:modelValue', { ...object.value, [key]: next })
 }
 
+const list = useTemplateRef('list')
+
+function focusItem(index: number) {
+  void nextTick(() => {
+    const rows = list.value?.querySelectorAll<HTMLElement>('.schema-row')
+    const row = rows?.[index] ?? rows?.[index - 1]
+    const control = row?.querySelector<HTMLElement>('input, select, [role="switch"]') ?? list.value?.querySelector('button')
+    const target = row ?? control
+    target?.scrollIntoView({ block: 'nearest' })
+    control?.focus({ preventScroll: true })
+  })
+}
+
 function setItem(index: number, next: unknown) {
   const list = items.value.slice()
   list[index] = next
@@ -62,7 +82,14 @@ function addItem() {
   const initial = inner.meta.default ?? (inner.type === 'number' ? inner.meta.min ?? 0
     : inner.type === 'boolean' ? false : inner.type === 'const' ? inner.value
     : inner.type === 'union' ? inner.list?.[0]?.value : '')
+  const index = items.value.length
   emit('update:modelValue', [...items.value, initial])
+  focusItem(index)
+}
+
+function removeItem(index: number) {
+  emit('update:modelValue', items.value.filter((_, i) => i !== index))
+  focusItem(index)
 }
 
 function readInput(event: Event) {
@@ -77,75 +104,92 @@ function readInput(event: Event) {
 
 <template>
   <template v-if="!meta.hidden">
-    <fieldset v-if="fields && !secret" class="schema-group min-w-0 border-0 p-0" :disabled="disabled || meta.disabled">
+    <fieldset v-if="fields && !secret" class="schema-group min-w-0 border-0 p-0 [overflow-wrap:anywhere]" :disabled="disabled || meta.disabled">
       <legend v-if="label" class="pt-3 font-medium">{{ label }}</legend>
-      <p v-if="description" class="mt-0.5 text-xs text-muted-foreground">{{ description }}</p>
+      <Description v-if="description" />
       <SchemaForm
         v-for="(child, key) in fields" :key="key" :node="child" :model-value="object[key]"
         :label="key" :disabled="disabled || meta.disabled" @update:model-value="setField(key, $event)"
       />
     </fieldset>
-    <fieldset v-else-if="itemSchema && !secret" class="schema-group schema-list min-w-0 border-0 border-b p-0 pb-2" :disabled="disabled || meta.disabled">
-      <legend class="pt-3 font-medium">{{ label }}</legend>
-      <p v-if="description" class="mt-0.5 text-xs text-muted-foreground">{{ description }}</p>
-      <div v-for="(item, index) in items" :key="index" class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
-        <SchemaForm
-          :node="itemSchema" :model-value="item" :label="`Item ${index + 1}`" :disabled="disabled || meta.disabled"
-          @update:model-value="setItem(index, $event)"
-        />
-        <Button
-          type="button" variant="outline" :aria-label="`Remove ${label} item ${index + 1}`"
-          :disabled="disabled || meta.disabled || meta.min !== undefined && items.length <= meta.min"
-          @click="emit('update:modelValue', items.filter((_, i) => i !== index))"
-        >Remove</Button>
+    <fieldset v-else-if="itemSchema && !secret" ref="list" class="schema-list min-w-0 border-0 p-0" :disabled="disabled || meta.disabled"
+      :aria-labelledby="`${id}-label`" :aria-describedby="description ? `${id}-description` : undefined">
+      <div class="flex items-center justify-between gap-5">
+        <div>
+          <span :id="`${id}-label`" class="font-medium">{{ label }}</span>
+          <Description v-if="description" />
+        </div>
+        <IconButton variant="outline" :label="`Add ${label} item`"
+          :disabled="disabled || meta.disabled || meta.max !== undefined && items.length >= meta.max" @click="addItem">
+          <Plus />
+        </IconButton>
       </div>
-      <Button
-        type="button" variant="outline" class="mt-1.5" :aria-label="`Add ${label} item`"
-        :disabled="disabled || meta.disabled || meta.max !== undefined && items.length >= meta.max" @click="addItem"
-      >Add item</Button>
+      <SchemaForm
+        v-for="(item, index) in items" :key="index" :node="itemSchema" :model-value="item"
+        :label="`Item ${index + 1}`" :disabled="disabled || meta.disabled" @update:model-value="setItem(index, $event)"
+      >
+        <IconButton :label="`Remove ${label} item ${index + 1}`" variant="outline"
+          :disabled="disabled || meta.disabled || meta.min !== undefined && items.length <= meta.min"
+          @click="removeItem(index)">
+          <Minus />
+        </IconButton>
+      </SchemaForm>
     </fieldset>
-    <div v-else class="grid min-h-11 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b py-1.5 @max-[460px]:grid-cols-1 max-[460px]:grid-cols-1">
+    <div v-else class="schema-row grid items-center gap-x-5 gap-y-2" :class="{ compact: node.type === 'boolean' && !secret }">
       <div>
         <label :id="`${id}-label`" :for="id" class="font-medium">{{ label }}</label>
-        <p v-if="description" :id="`${id}-description`" class="mt-0.5 text-xs text-muted-foreground">{{ description }}</p>
-        <p v-if="secret" :id="`${id}-hint`" class="mt-0.5 text-xs text-muted-foreground">
-          {{ value === null ? 'Will be cleared when saved.' : isMaskedSecret(value) ? 'Leave blank to keep the current value.' : 'Enter a new secret, or leave blank to keep the current value.' }}
+        <Description v-if="description" />
+        <p v-if="secretHint" :id="`${id}-hint`" class="mt-0.5 text-xs text-muted-foreground">
+          {{ value === null ? 'Will be cleared when saved.' : 'Leave blank to keep the current value.' }}
         </p>
       </div>
-      <div v-if="secret || node.type === 'string' || node.type === 'number'" class="flex min-w-0 max-w-full items-center gap-1.5">
-        <Input
-          :id="id" class="w-52 max-w-full" :type="secret ? 'password' : node.type === 'number' ? 'number' : 'text'"
-          :model-value="isMaskedSecret(value) ? '' : (value ?? '') as string | number" :disabled="disabled || meta.disabled"
-          :placeholder="isMaskedSecret(value) ? 'Secret saved' : undefined" :autocomplete="secret ? 'new-password' : undefined"
-          :aria-describedby="[description && `${id}-description`, secret && `${id}-hint`].filter(Boolean).join(' ') || undefined"
-          :required="!secret && meta.required" :min="node.type === 'number' ? meta.min : undefined"
-          :max="node.type === 'number' ? meta.max : undefined" :step="node.type === 'number' ? meta.step ?? 'any' : undefined"
-          @input="readInput"
+      <div class="flex min-w-0 items-center justify-end gap-2">
+        <div v-if="secret || node.type === 'string' || node.type === 'number'" class="relative min-w-0 flex-1">
+          <Input
+            :id="id" :class="{ 'pr-10': secret }" :type="secret ? 'password' : node.type === 'number' ? 'number' : 'text'"
+            :model-value="isMaskedSecret(value) ? '' : (value ?? '') as string | number" :disabled="disabled || meta.disabled"
+            :placeholder="isMaskedSecret(value) ? 'Secret saved' : undefined" :autocomplete="secret ? 'new-password' : undefined"
+            :aria-describedby="[description && `${id}-description`, secretHint && `${id}-hint`].filter(Boolean).join(' ') || undefined"
+            :required="!secret && meta.required" :min="node.type === 'number' ? meta.min : undefined"
+            :max="node.type === 'number' ? meta.max : undefined" :step="node.type === 'number' ? meta.step ?? 'any' : undefined"
+            @input="readInput"
+          />
+          <IconButton v-if="secret" :label="`Clear ${label}`" class="absolute end-0.5 top-0.5 text-muted-foreground"
+            :disabled="disabled || meta.disabled || value == null || value === ''" @click="emit('update:modelValue', null)">
+            <X />
+          </IconButton>
+        </div>
+        <Switch
+          v-else-if="node.type === 'boolean'" :id="id" :model-value="value === true"
+          :aria-labelledby="`${id}-label`" :aria-describedby="description ? `${id}-description` : undefined"
+          :disabled="disabled || meta.disabled" @update:model-value="emit('update:modelValue', $event)"
         />
-        <Button
-          v-if="secret" type="button" variant="outline" :aria-label="`Clear ${label}`"
-          :disabled="disabled || meta.disabled || value == null || value === ''" @click="emit('update:modelValue', null)"
-        >Clear</Button>
+        <NativeSelect
+          v-else-if="options" :id="id" class="min-w-0 flex-1" :model-value="selected < 0 ? '' : selected"
+          :disabled="disabled || meta.disabled" :required="meta.required"
+          :aria-describedby="description ? `${id}-description` : undefined"
+          @update:model-value="emit('update:modelValue', options[Number($event)]?.value)"
+        >
+          <NativeSelectOption value="" disabled>Select an option</NativeSelectOption>
+          <NativeSelectOption v-for="(option, index) in options" :key="index" :value="index">{{ option.value }}</NativeSelectOption>
+        </NativeSelect>
+        <p v-else class="text-xs text-muted-foreground">This field is not editable.</p>
+        <slot />
       </div>
-      <Switch
-        v-else-if="node.type === 'boolean'" :id="id" :model-value="value === true"
-        :aria-labelledby="`${id}-label`" :aria-describedby="description ? `${id}-description` : undefined"
-        :disabled="disabled || meta.disabled" @update:model-value="emit('update:modelValue', $event)"
-      />
-      <NativeSelect
-        v-else-if="options" :id="id" class="w-52 max-w-full" :model-value="selected < 0 ? '' : selected"
-        :disabled="disabled || meta.disabled" :required="meta.required"
-        :aria-describedby="description ? `${id}-description` : undefined"
-        @update:model-value="emit('update:modelValue', options[Number($event)]?.value)"
-      >
-        <NativeSelectOption value="" disabled>Select an option</NativeSelectOption>
-        <NativeSelectOption v-for="(option, index) in options" :key="index" :value="index">{{ option.value }}</NativeSelectOption>
-      </NativeSelect>
-      <p v-else class="text-xs text-muted-foreground">This field is not editable.</p>
     </div>
   </template>
 </template>
 
 <style scoped>
-.schema-group .schema-group { margin-inline-start: 12px; }
+.schema-group { container-type: inline-size; }
+.schema-group > :is(.schema-row, .schema-list) { padding-block: var(--schema-row-padding, .5rem); }
+.schema-group > :is(.schema-row, .schema-list, .schema-group):not(:last-child) { border-bottom: 1px solid var(--border); }
+.schema-group > .schema-group { margin-inline-start: .75rem; }
+.schema-list > .schema-row { margin-top: .5rem; scroll-margin-block: .5rem; }
+.schema-list label { color: var(--muted-foreground); font-size: .8125rem; }
+.schema-row { grid-template-columns: minmax(0, 1fr) clamp(12rem, 36%, 20rem); }
+.schema-row.compact { grid-template-columns: minmax(0, 1fr) auto; }
+@container (width < 28rem) {
+  .schema-row { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

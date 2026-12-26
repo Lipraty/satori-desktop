@@ -19,16 +19,16 @@ const emit = defineEmits<{ locate: [seq: string] }>()
 
 <template>
   <div
-    class="bubble min-w-0 max-w-[65%] rounded-2xl border px-3 py-2 [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-[760px]:max-w-[calc(100%-2.75rem)]"
+    class="bubble relative min-w-0 max-w-[65%] rounded-2xl border px-3 py-(--chat-bubble-padding-y) [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-[760px]:max-w-[calc(100%-2.75rem)]"
     :class="[
-      own ? 'border-primary/20 bg-primary/10 dark:bg-primary/20' : 'bg-muted/60',
+      own ? 'origin-bottom-right border-primary/20 bg-primary/10 dark:bg-primary/20' : 'origin-bottom-left bg-muted/60',
       joinedAbove && (own ? 'rounded-tr-sm' : 'rounded-tl-sm'),
       joinedBelow && (own ? 'rounded-br-sm' : 'rounded-bl-sm'),
     ]"
   >
     <strong v-if="author" class="block text-xs font-medium text-primary dark:text-chart-1">{{ author }}</strong>
     <MessageContent
-      v-if="message" class="body relative flow-root" :content="message.content ?? ''" :lookup-message="lookupMessage"
+      v-if="message" class="body relative flow-root text-(length:--chat-font-size)" :content="message.content ?? ''" :lookup-message="lookupMessage"
       @locate="emit('locate', $event)"
     >
       <template #trailing>
@@ -39,10 +39,12 @@ const emit = defineEmits<{ locate: [seq: string] }>()
       </template>
     </MessageContent>
     <slot v-else />
+    <div class="slot-overlay rounded-[inherit]"><slot name="overlay" /></div>
   </div>
 </template>
 
 <style scoped>
+:root.reduce-motion .bubble:focus { outline: 2px solid var(--primary); }
 .bubble:has(> :is([data-element="img"], [data-element="video"]) :is(img, video)) { padding: 4px; }
 .body:is([data-element="img"], [data-element="video"]):has(img, video) {
   width: fit-content;

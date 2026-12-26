@@ -23,6 +23,10 @@ export function installConfigRpc(ctx: Context, api: ConfigTransactions) {
   rpc.handle('config.remove', ({ id }) => api.remove(id), 'local')
   rpc.handle('config.reload', ({ id }) => api.reload(id), 'local')
 
+  rpc.handle('config.mediaUsage', async function () {
+    return ctx.get('storage')?.usage(this.signal) ?? null
+  }, 'local')
+
   const steps: StorageStep[] = ['media', 'windows']
   let running = false
   rpc.handle('config.storage', async function ({ action }) {

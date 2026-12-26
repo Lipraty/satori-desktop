@@ -207,15 +207,20 @@ onScopeDispose(() => {
         <Search class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input v-model="search" type="search" class="pl-9" :aria-label="`Search ${directory}`" placeholder="Search" />
       </div>
-      <span class="justify-self-end" title="Adding friends is not supported yet.">
-        <Button type="button" variant="outline" size="icon-sm" aria-label="Add friend" disabled><UserPlus /></Button>
-      </span>
+      <div class="flex max-w-full min-w-0 items-center justify-self-end gap-1">
+        <span class="slot-actions">
+          <sad-slot name="person.header" />
+        </span>
+        <span class="shrink-0" title="Adding friends is not supported yet.">
+          <Button type="button" variant="outline" size="icon-sm" aria-label="Add friend" disabled><UserPlus /></Button>
+        </span>
+      </div>
     </header>
     <Tabs v-model="directory" as="nav" class="min-h-0 min-w-0 gap-0 border-r max-[565px]:border-r-0 max-[565px]:border-b" aria-label="Directory">
       <header class="grid shrink-0 gap-3 border-b p-3 max-[760px]:p-1.5">
         <TabsList variant="line" class="w-full" aria-label="Directory">
-          <TabsTrigger value="contacts" class="min-w-0 flex-1 after:bg-primary data-active:text-primary">Contacts</TabsTrigger>
-          <TabsTrigger value="groups" class="min-w-0 flex-1 after:bg-primary data-active:text-primary">Groups</TabsTrigger>
+          <TabsTrigger value="contacts" class="min-w-0 flex-1 data-active:text-primary">Contacts</TabsTrigger>
+          <TabsTrigger value="groups" class="min-w-0 flex-1 data-active:text-primary">Groups</TabsTrigger>
         </TabsList>
         <div v-if="directory === 'contacts'" class="flex min-w-0 items-center gap-1">
           <NativeSelect :model-value="adapter" class="min-w-0 flex-1" aria-label="Filter connections"
@@ -225,7 +230,7 @@ onScopeDispose(() => {
           </NativeSelect>
           <Button type="button" variant="ghost" size="icon-sm" aria-label="Refresh contacts" title="Refresh contacts"
             :disabled="loading || !contactLogins.length" @click="refreshContacts">
-            <RefreshCw :class="{ 'motion-safe:animate-spin': loading }" />
+            <RefreshCw :class="{ 'motion-safe:animate-spin [animation-delay:150ms]': loading }" />
           </Button>
         </div>
         <NativeSelect v-else :model-value="groupAccountId" class="w-full min-w-0" aria-label="Group account" :disabled="!groupAccounts.length"
@@ -239,17 +244,19 @@ onScopeDispose(() => {
         <TabsContent value="groups">
           <Button
             v-for="guild in visibleGroups" :key="guild.id" type="button" variant="ghost"
-            class="h-auto min-h-14 w-full justify-start gap-2.5 rounded-lg p-2 text-left"
-            :class="guild.id === selectedGroup?.id ? 'bg-accent text-accent-foreground' : ''"
+            class="h-auto min-h-14 w-full justify-start gap-2.5 rounded-lg p-2 text-left aria-current:bg-accent aria-current:text-accent-foreground"
             :aria-current="guild.id === selectedGroup?.id ? 'true' : undefined" @click="groupId = guild.id"
           >
             <span v-if="groupLogin" class="relative block shrink-0">
-              <ChatAvatar class="size-10 font-semibold" :name="guild.name || guild.id" :avatar="guild.avatar" />
+              <ChatAvatar class="size-10 font-semibold" :name="guild.name || guild.id" :avatar="guild.avatar" :login="groupLogin" :guild="guild" />
               <PlatformBadge :platform="groupLogin.platform!" />
             </span>
             <strong class="min-w-0 flex-1 truncate text-left font-medium">{{ guild.name || guild.id }}</strong>
+            <span v-if="groupLogin" class="slot-badge" inert>
+              <sad-slot name="person.guild.badge" :login="groupLogin" :guild="guild" />
+            </span>
           </Button>
-          <p v-if="loadingGroups" class="m-2 text-xs text-muted-foreground" role="status">Loading groups…</p>
+          <p v-if="loadingGroups" class="loading-status m-2 text-xs text-muted-foreground" role="status">Loading groups…</p>
           <Alert v-else-if="groupError" variant="destructive" class="m-2 w-auto [overflow-wrap:anywhere]">
             <AlertDescription class="text-xs">{{ groupError }}</AlertDescription>
           </Alert>
@@ -266,15 +273,17 @@ onScopeDispose(() => {
         <TabsContent value="contacts">
           <Button
             v-for="contact in contacts" :key="contact.key" type="button" variant="ghost"
-            class="h-auto min-h-14 w-full justify-start gap-2.5 rounded-lg p-2 text-left"
-            :class="contact.key === selected?.key ? 'bg-accent text-accent-foreground' : ''"
+            class="h-auto min-h-14 w-full justify-start gap-2.5 rounded-lg p-2 text-left aria-current:bg-accent aria-current:text-accent-foreground"
             :aria-current="contact.key === selected?.key ? 'true' : undefined" @click="selectedKey = contact.key"
           >
             <span class="relative block shrink-0">
-              <ChatAvatar class="size-10 font-semibold" :name="contact.name" :avatar="contact.user.avatar" />
+              <ChatAvatar class="size-10 font-semibold" :name="contact.name" :avatar="contact.user.avatar" :login="contact.login" :user="contact.user" />
               <PlatformBadge :platform="contact.login.platform!" />
             </span>
             <strong class="min-w-0 flex-1 truncate text-left font-medium">{{ contact.name }}</strong>
+            <span class="slot-badge" inert>
+              <sad-slot name="person.user.badge" :login="contact.login" :user="contact.user" />
+            </span>
           </Button>
           <div v-for="{ login, error } in loadErrors" :key="loginKey(login)" class="m-2">
             <Alert variant="destructive" class="[overflow-wrap:anywhere]">
@@ -282,7 +291,7 @@ onScopeDispose(() => {
             </Alert>
             <Button type="button" variant="outline" size="sm" class="mt-2" @click="loadFriends(login)">Retry contacts</Button>
           </div>
-          <p v-if="loading" class="m-2 text-xs text-muted-foreground" role="status">Loading contacts…</p>
+          <p v-if="loading" class="loading-status m-2 text-xs text-muted-foreground" role="status">Loading contacts…</p>
           <p v-else-if="logins && !contacts.length && !loadErrors.length" class="m-2 text-xs text-muted-foreground" role="status">
             {{ !contactLogins.length ? 'No accounts support contacts.' : search.trim() ? 'No matching contacts.' : 'No contacts. Refresh to check again.' }}
           </p>
@@ -293,22 +302,22 @@ onScopeDispose(() => {
           </Alert>
           <Button type="button" variant="outline" size="sm" class="mt-2" @click="retry">Retry connections</Button>
         </div>
-        <p v-else-if="!logins" class="m-2 text-xs text-muted-foreground" role="status">Loading connections…</p>
+        <p v-else-if="!logins" class="loading-status m-2 text-xs text-muted-foreground" role="status">Loading connections…</p>
       </div>
     </Tabs>
 
     <section class="flex min-h-0 min-w-0 bg-muted/30" :aria-label="directory === 'contacts' ? 'Contact details' : 'Group details'">
       <div class="flex min-h-0 flex-1 items-start overflow-auto p-6 max-[565px]:p-3">
         <template v-if="directory === 'groups'">
-          <Card v-if="groupLogin && selectedGroup" class="mx-auto w-full max-w-[480px] px-6 max-[565px]:px-4">
-            <PersonGroup :key="JSON.stringify([loginKey(groupLogin), selectedGroup.id])" :login="groupLogin" :guild="selectedGroup"
+          <Card v-if="groupLogin && selectedGroup" :key="JSON.stringify([loginKey(groupLogin), selectedGroup.id])" class="content-in mx-auto w-full max-w-[480px] px-6 max-[565px]:px-4">
+            <PersonGroup :login="groupLogin" :guild="selectedGroup"
               :can-open="!!chatPage" @open="openGroupChannel" />
           </Card>
-          <p v-else class="mx-auto text-center text-xs text-muted-foreground" role="status">Choose a group to see its channels and members.</p>
+          <p v-else-if="!loadingGroups" class="mx-auto text-center text-xs text-muted-foreground" role="status">Choose a group to see its channels and members.</p>
         </template>
-        <Card v-else-if="selected" role="article" class="m-auto w-full max-w-64 items-center gap-4 px-6 text-center max-[565px]:px-4">
+        <Card v-else-if="selected" :key="selected.key" role="article" class="content-in m-auto w-full max-w-64 items-center gap-4 px-6 text-center max-[565px]:px-4">
           <span class="relative block shrink-0">
-            <ChatAvatar class="size-20 text-2xl font-semibold" :name="selected.name" :avatar="selected.user.avatar" />
+            <ChatAvatar class="size-20 text-2xl font-semibold" :name="selected.name" :avatar="selected.user.avatar" :login="selected.login" :user="selected.user" />
             <PlatformBadge :platform="selected.login.platform!" />
           </span>
           <h2 class="max-w-full text-xl font-semibold [overflow-wrap:anywhere]">{{ selected.name }}</h2>
@@ -323,9 +332,15 @@ onScopeDispose(() => {
           <Alert v-if="openError" variant="destructive" class="[overflow-wrap:anywhere]">
             <AlertDescription class="text-xs">{{ openError }}</AlertDescription>
           </Alert>
+          <div class="slot-actions max-w-full">
+            <sad-slot name="person.user.actions" :login="selected.login" :user="selected.user" />
+          </div>
+          <div class="slot-stack w-full">
+            <sad-slot name="person.user.info" :login="selected.login" :user="selected.user" />
+          </div>
         </Card>
-        <p v-else class="m-auto text-center text-xs text-muted-foreground" role="status">
-          {{ loading || !logins && !loginError ? 'Loading contacts…' : 'Choose a contact to start a conversation.' }}
+        <p v-else-if="logins && !loading" class="m-auto text-center text-xs text-muted-foreground" role="status">
+          Choose a contact to start a conversation.
         </p>
       </div>
     </section>

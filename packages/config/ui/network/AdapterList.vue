@@ -14,7 +14,8 @@ const { rpc, retry, snapshot, snapshotError, saveError, mutationError, busy, con
 const { value: accounts, status } = useRpc(() => rpc.call('adapter.logins', { watch: true }))
 const networks = computed(() => snapshot.value?.entries.filter(entry => entry.adapter) ?? [])
 const catalog = computed(() => snapshot.value?.catalog.filter(plugin => plugin.adapter) ?? [])
-const picker = ref<'add' | 'manage'>()
+const picker = ref<'add' | 'manage'>('add')
+const pickerOpen = ref(false)
 const target = ref<{ adapter_id?: string, sn?: number }>()
 if (props.adapterId) target.value = { adapter_id: props.adapterId }
 const entry = computed(() => {
@@ -30,12 +31,18 @@ const shared = computed(() => {
   return !!id && (accounts.value ?? []).filter(login => login.adapter_id === id).length > 1
 })
 const list = useTemplateRef('list')
-watch([() => entry.value?.id, () => selected.value?.sn], () => {
+function revealAccount() {
   list.value?.querySelector('.raised')?.scrollIntoView({ block: 'nearest' })
-}, { flush: 'post' })
+}
+watch([() => entry.value?.id, () => selected.value?.sn], revealAccount, { flush: 'post' })
+
+function openPicker(mode: 'add' | 'manage') {
+  picker.value = mode
+  pickerOpen.value = true
+}
 
 function manage(id: string) {
-  picker.value = undefined
+  pickerOpen.value = false
   target.value = { adapter_id: id }
 }
 </script>
@@ -43,12 +50,13 @@ function manage(id: string) {
 <template>
   <section class="panel h-full" aria-labelledby="network-title">
     <header class="panel-header">
-      <h2 id="network-title" class="panel-title">Chat Network</h2>
-      <div class="flex items-center gap-2">
+      <h2 id="network-title" class="panel-title shrink-0">Chat Network</h2>
+      <div class="flex min-w-0 items-center gap-2">
+        <div class="slot-actions"><sad-slot name="network.header" /></div>
         <Button type="button" variant="ghost" size="icon-sm" title="Manage networks" aria-label="Manage networks"
-          :disabled="!networks.length || !!snapshotError" @click="picker = 'manage'"><Settings2 /></Button>
+          :disabled="!networks.length || !!snapshotError" @click="openPicker('manage')"><Settings2 /></Button>
         <Button type="button" variant="outline" size="icon-sm" title="Add account" aria-label="Add account"
-          :disabled="busy || !snapshot || !!snapshotError || !!saveError" @click="picker = 'add'"><Plus /></Button>
+          :disabled="busy || !snapshot || !!snapshotError || !!saveError" @click="openPicker('add')"><Plus /></Button>
       </div>
     </header>
     <Alert v-if="saveError" variant="destructive" class="m-3 w-auto shrink-0">
@@ -62,7 +70,7 @@ function manage(id: string) {
         </header>
         <NetworkEditor :entry="entry" :editor="editor" :shared="shared" />
       </Card>
-      <p v-if="status === 'pending'" class="py-4 text-sm text-muted-foreground" role="status">Loading accounts…</p>
+      <p v-if="status === 'pending'" class="loading-status py-4 text-sm text-muted-foreground" role="status">Loading accounts…</p>
       <Alert v-else-if="status === 'failed' || status === 'cancelled'" class="my-4" variant="destructive">
         <AlertDescription>Accounts are unavailable.</AlertDescription>
       </Alert>
@@ -74,7 +82,7 @@ function manage(id: string) {
         <div role="list" aria-label="Accounts">
           <Card v-for="login in accounts" :key="`${login.adapter_id}:${login.sn}`" role="listitem"
             class="row gap-0 py-0" :class="{ raised: selected === login }">
-            <Button type="button" variant="ghost" class="columns h-auto w-full rounded-xl py-3 text-left font-normal focus-visible:ring-inset"
+            <Button type="button" variant="ghost" class="columns my-2 h-auto w-full rounded-lg border-0 py-1.5 text-left font-normal focus-visible:ring-inset"
               :aria-expanded="selected === login" @click="target = selected === login ? undefined : { adapter_id: login.adapter_id, sn: login.sn }">
               <strong class="flex min-w-0 items-center gap-2.5 text-[15px] leading-5 font-medium">
                 <Avatar :key="login.user?.avatar" class="size-9" aria-hidden="true">
@@ -83,6 +91,7 @@ function manage(id: string) {
                 </Avatar>
                 <span class="truncate" :title="loginName(login)">{{ loginName(login) }}</span>
                 <span v-if="login.adapter_id && configDrafts.has(login.adapter_id)" class="size-1.5 shrink-0 rounded-full bg-primary" title="Unsaved changes" />
+                <span class="slot-badge" aria-hidden="true" inert><sad-slot name="network.account.badge" :login="login" /></span>
               </strong>
               <span class="platform truncate">{{ login.native ? 'Satori IM' : login.platform }}</span>
               <span class="user-id truncate font-mono text-xs text-muted-foreground" :title="login.user?.id">{{ login.user?.id || '—' }}</span>
@@ -90,17 +99,21 @@ function manage(id: string) {
                 <span class="size-1.5 shrink-0 rounded-full" :class="login.status === 1 ? 'bg-emerald-500' : login.status === 0 ? 'bg-muted-foreground/50' : 'bg-amber-500'" />
                 {{ statusLabel(login.status) }}
               </span>
-              <ChevronDown class="chevron size-4 text-muted-foreground transition-transform" :class="{ 'rotate-180': selected === login }" />
+              <ChevronDown class="chevron size-4 text-muted-foreground transition-transform duration-260 ease-(--ease-smooth)" :class="{ 'rotate-180': selected === login }" />
             </Button>
-            <template v-if="selected === login">
-              <NetworkEditor v-if="entry" :entry="entry" :editor="editor" :login="login" :shared="shared" />
-              <p v-else class="border-t p-4 text-sm text-muted-foreground">No local settings for this account.</p>
-            </template>
+            <Transition name="expand" @after-enter="revealAccount">
+              <div v-if="selected === login" class="flow-root">
+                <NetworkEditor v-if="entry" :entry="entry" :editor="editor" :login="login" :shared="shared" />
+                <p v-else class="border-t p-4 text-sm text-muted-foreground">No local settings for this account.</p>
+                <div class="slot-actions mx-3 mb-3"><sad-slot name="network.account.actions" :login="login" /></div>
+                <div class="slot-stack mx-3 mb-3"><sad-slot name="network.account.info" :login="login" /></div>
+              </div>
+            </Transition>
           </Card>
         </div>
       </template>
-      <Dialog :open="!!picker" @update:open="open => { if (!open) picker = undefined }">
-        <DialogContent v-if="picker" :aria-describedby="undefined">
+      <Dialog v-model:open="pickerOpen">
+        <DialogContent :aria-describedby="undefined">
           <DialogTitle>{{ picker === 'add' ? 'Add account' : 'Manage networks' }}</DialogTitle>
           <Alert v-if="saveError || mutationError && !mutationError.id" variant="destructive">
             <AlertDescription>{{ saveError ?? mutationError?.message }}</AlertDescription>
@@ -133,7 +146,7 @@ function manage(id: string) {
       <Alert variant="destructive"><AlertDescription>{{ snapshotError }}</AlertDescription></Alert>
       <Button type="button" variant="outline" :disabled="busy" @click="retry">Retry</Button>
     </div>
-    <p v-else class="p-3 text-xs text-muted-foreground" role="status">Loading chat networks…</p>
+    <p v-else class="loading-status p-3 text-xs text-muted-foreground" role="status">Loading chat networks…</p>
   </section>
 </template>
 
@@ -148,9 +161,11 @@ function manage(id: string) {
 }
 .row:not(.raised) { border-radius: 0; box-shadow: none; }
 .row:not(.raised) + .row:not(.raised) { border-top: 1px solid var(--border); }
-.row { transition: margin .2s, box-shadow .2s; }
+.row {
+  transition: margin-block 260ms var(--ease-smooth), border-radius 180ms ease-out, box-shadow 180ms ease-out;
+}
 .raised {
-  margin: .8rem -.5rem;
+  margin: .75rem -.5rem;
   padding-inline: .5rem;
 }
 @container (width < 680px) {

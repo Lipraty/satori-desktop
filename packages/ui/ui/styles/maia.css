@@ -14,6 +14,7 @@
 }
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant motion-safe (&:where(:root:not(.reduce-motion) *));
 
 @theme inline {
     --font-sans: 'Roboto', system-ui, sans-serif;
@@ -59,6 +60,13 @@
 }
 
 :root {
+    --default-transition-duration: 120ms;
+    --default-transition-timing-function: cubic-bezier(.2, 0, .2, 1);
+    /* Unit step responses, sampled every 5%: critically damped and ~2% overshoot. */
+    --ease-smooth: linear(0, .0684, .2093, .3643, .5068, .6268, .7228, .7971, .8532, .8947,
+      .9251, .9471, .9628, .974, .9819, .9874, .9913, .994, .9959, .9972, 1);
+    --ease-snappy: linear(0, .0737, .2343, .418, .5891, .7311, .8394, .9161, .9664, .9966,
+      1.0125, 1.0189, 1.0197, 1.0175, 1.0141, 1.0104, 1.0072, 1.0046, 1.0026, 1.0013, 1);
     --background: oklch(1 0 0);
     --foreground: oklch(0.145 0 0);
     --card: oklch(1 0 0);
@@ -145,15 +153,105 @@
   :root { color-scheme: light; }
   :root.dark { color-scheme: dark; }
   button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-      animation-duration: 0.01ms !important;
-      transition-duration: 0.01ms !important;
+  :root.reduce-motion {
+    &, *, *::before, *::after {
+      animation: none !important;
+      transition-duration: 0s !important;
+      scroll-behavior: auto !important;
     }
   }
 }
 
+@keyframes radio-in {
+  from { opacity: 0; scale: .6; }
+}
+@keyframes surface-hide {
+  to { visibility: hidden; }
+}
+@keyframes content-in {
+  from { opacity: .85; }
+}
+
 @layer components {
+  .button-feedback {
+    transition: background-color 120ms, color 120ms, border-color 120ms, opacity 120ms,
+      scale 220ms var(--ease-snappy);
+    @variant motion-safe {
+      &:active:not(:disabled, .w-full) {
+        scale: .975;
+        transition-duration: 70ms;
+      }
+      &[data-size^="icon"]:active:not(:disabled) { scale: .92; }
+    }
+  }
+
+  @media (hover: hover) {
+    .button-ghost:hover:not([aria-current], [aria-expanded="true"]) {
+      @apply bg-muted text-foreground dark:bg-muted/50;
+    }
+  }
+
+  [data-slot="switch-thumb"] {
+    transition: translate 260ms var(--ease-snappy);
+  }
+  [data-slot="radio-group-indicator"] {
+    animation: radio-in 200ms var(--ease-snappy);
+  }
+
+  /* Transitions can reverse in flight. Reka uses the exit animation to defer unmount. */
+  .surface[data-state="open"] {
+    transition: opacity 140ms ease-out, scale var(--enter-duration, 220ms) var(--ease-smooth);
+    @starting-style {
+      opacity: 0;
+      scale: var(--enter-scale, .94);
+    }
+  }
+  .surface[data-state="closed"] {
+    interactivity: inert;
+    pointer-events: none;
+    opacity: 0;
+    scale: var(--exit-scale, .98);
+    transition: opacity 90ms ease-out, scale 90ms ease-out;
+    animation: surface-hide 90ms step-end forwards;
+  }
+  [data-slot="dialog-content"] {
+    --enter-duration: 280ms;
+    --enter-scale: .965;
+  }
+  [data-slot="dialog-overlay"] {
+    --enter-duration: 200ms;
+    --enter-scale: 1;
+    --exit-scale: 1;
+  }
+
+  .content-in {
+    animation: content-in 120ms ease-out;
+  }
+
+  /* Announce loading immediately, but don't flash a label for a local round trip. */
+  .loading-status {
+    transition: opacity 100ms ease-out 150ms;
+    @starting-style { opacity: 0; }
+  }
+
+  .expand-enter-active, .expand-leave-active {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    transition: height 260ms var(--ease-smooth), opacity 140ms ease-out;
+  }
+  .expand-leave-active {
+    interactivity: inert;
+    pointer-events: none;
+    transition-duration: 190ms, 90ms;
+  }
+  .expand-enter-from, .expand-leave-to {
+    @variant motion-safe {
+      height: 0;
+      opacity: 0;
+    }
+  }
+  :root.reduce-motion .expand-leave-active { display: none; }
+
   .panel {
     @apply flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border bg-card text-card-foreground;
   }
@@ -162,4 +260,39 @@
   }
   .panel-title { @apply text-lg font-medium; }
   .panel-body { @apply min-h-0 overflow-auto p-4; }
+
+  /* Bound the whole set of contributions, not each plugin's share of it. */
+  .slot-actions {
+    @apply flex max-h-10 min-w-0 gap-1 overflow-auto;
+    align-items: safe center;
+  }
+  .slot-actions > * { flex: none; }
+  .slot-stack {
+    @apply grid min-w-0 grid-cols-1 gap-2 overflow-auto;
+    max-height: min(40vh, 20rem);
+    overflow-wrap: anywhere;
+  }
+  .slot-badge {
+    @apply pointer-events-none flex max-h-5 max-w-[30%] items-center gap-0.5 overflow-hidden;
+  }
+  .slot-overlay {
+    @apply pointer-events-none absolute inset-0 grid grid-cols-1 grid-rows-1 overflow-clip;
+  }
+  .slot-overlay > * {
+    grid-area: 1 / 1;
+    /* The first contribution in slot order paints in front. */
+    z-index: calc(0 - sibling-index());
+  }
+  .slot-overlay :where(button, a[href], input, select, textarea, [tabindex]) {
+    pointer-events: auto;
+  }
+  .slot-overlay > :where(button, a[href], input, select, textarea, [tabindex]) {
+    place-self: center end;
+    max-width: 40%;
+    max-height: 100%;
+  }
+  :is(.slot-actions, .slot-stack, .slot-badge, .slot-overlay) {
+    contain: paint;
+    &:empty { display: none; }
+  }
 }

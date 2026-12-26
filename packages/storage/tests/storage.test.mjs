@@ -56,9 +56,13 @@ test('Storage retains a complete Satori GET across restarts and serves ranges wi
     await rejects(second.http(target), error => error.response?.status === 404)
   }
   const hit = await second.http(url)
+  const { signal } = new AbortController()
+  const usage = second.ctx.storage.usage(signal)
   const clearing = second.ctx.storage.clear()
   equal(await hit.text(), 'abcdef')
+  deepEqual((await usage).images, { count: 1, bytes: 6 })
   await clearing
+  deepEqual((await second.ctx.storage.usage(signal)).images, { count: 0, bytes: 0 })
   await rejects(second.http(url), error => error.response?.status === 404)
 })
 

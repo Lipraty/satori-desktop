@@ -68,6 +68,9 @@ export function sameMessage(a: Partial<Universal.Message>, b: Partial<Universal.
 }
 
 declare module '@satoriapp/rpc' {
+  interface RpcEvents {
+    'config.rebuildWindows': null
+  }
   interface RpcRoutes extends LoginRoutes {
     'im.getLoginList': Observe<'getLoginList'>
     'im.getConversationList': Observe<'getConversationList'>
